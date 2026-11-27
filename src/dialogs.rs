@@ -135,6 +135,32 @@ impl App {
                             }
                         });
                     }
+                    Dialog::WebUrl(url) => {
+                        ui.set_width(480.0);
+                        title(ui, tr("Página web a PDF", "Web page to PDF"));
+                        ui.label(egui::RichText::new(tr("Escribe o pega la dirección de la página:", "Type or paste the page address:")).font(theme::reg(13.5)).color(p.muted));
+                        ui.add_space(6.0);
+                        let field = ui.add(egui::TextEdit::singleline(url).hint_text("https://…").desired_width(f32::INFINITY));
+                        field.request_focus();
+                        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        ui.add_space(6.0);
+                        if ui.link(tr("O elige un archivo HTML guardado…", "Or choose a saved HTML file…")).clicked() {
+                            if let Some(f) = self.file_dialog().add_filter("HTML", crate::convert::Source::Web.exts()).pick_file() {
+                                self.cmds.push(Cmd::ConvertWeb(f.display().to_string()));
+                                out = Out::Close;
+                            }
+                        }
+                        ui.add_space(16.0);
+                        ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
+                            if (w::dialog_btn(ui, &p, tr("Convertir", "Convert"), true).clicked() || enter) && !url.trim().is_empty() {
+                                self.cmds.push(Cmd::ConvertWeb(url.clone()));
+                                out = Out::Close;
+                            }
+                            if w::dialog_btn(ui, &p, tr("Cancelar", "Cancel"), false).clicked() {
+                                out = Out::Close;
+                            }
+                        });
+                    }
                     Dialog::Update(r) => {
                         ui.set_width(460.0);
                         title(ui, tr("Hay una versión nueva de SlimePDF", "A new version of SlimePDF is available"));

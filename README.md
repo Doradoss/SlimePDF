@@ -113,7 +113,12 @@ winit (ventana sin marco) ── egui (interfaz) ── rasterizador por CPU ─
 | `theme.rs` | Paleta clara/oscura, fuentes (Segoe UI del sistema + Phosphor para iconos) y estilo de egui. |
 | `icons.rs` | Constantes de los iconos Phosphor (copiadas del crate `egui-phosphor`, licencia MIT). |
 | `i18n.rs` | Idiomas: `tr("español", "inglés")`. Solo hay español e inglés. |
+| `convert.rs` | Conversiones: analiza cada página en párrafos, títulos, tablas e imágenes (`analyze`) y escribe DOCX, XLSX, PPTX, HTML y Markdown a mano (ZIP + XML). Hacia PDF usa Office por PowerShell/COM, LibreOffice o Edge sin ventana. `SlimePDF.exe --convert <pdf> <salida.docx|xlsx|pptx|html|md>` y `--topdf <archivo|url> <salida.pdf>` lo prueban sin ventana; `SLIME_CONVERT_DEBUG=1` lista las líneas detectadas. |
 | `update.rs` | Aviso de versiones nuevas: consulta por WinHTTP la última *release* de GitHub en otro hilo y compara números de versión. |
+| `docx.rs` | PDF → Word con el aspecto del PDF: márgenes sacados del propio texto, párrafos con sus sangrías, alineación, interlineado y espacio antes, tabuladores, imágenes, tablas (la cuadrícula de `xlsx.rs`) y ecuaciones de Word. |
+| `math.rs` | Ecuaciones: reconoce los caracteres matemáticos (Cambria Math, letras matemáticas de Unicode, fuentes de LaTeX), junta las líneas de cada ecuación por sus rayas de fracción y reconstruye fracciones, exponentes, subíndices, sumatorios y paréntesis grandes; las escribe en OMML (Word) o en una línea de texto (Excel). `SLIME_MATH_DEBUG=1` lista las líneas y rayas que ve. |
+| `xlsx.rs` | PDF → Excel: saca las líneas y rellenos de la página, arma la cuadrícula de cada tabla (celdas combinadas donde falta una línea), mete el texto en sus celdas y escribe el XLSX con estilos, celdas combinadas y formatos de número. Con «una hoja» quita lo que se repite en cada página. `SLIME_XLSX_SHEETS=1` (una hoja por página) y `SLIME_OCR=1` cambian las opciones de `--convert`. |
+| `convscreen.rs` | Pantalla «PDF a…»: el archivo, las opciones (OCR, diseño de Excel) y el botón de convertir. |
 | `merge.rs` | Pantalla «Unir PDF»: tarjetas arrastrables, vista ampliada, girar y quitar, y la unión final. |
 | `settings.rs` | Preferencias y recientes en `%APPDATA%\SlimePDF\settings.json`. |
 

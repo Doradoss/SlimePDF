@@ -32,7 +32,7 @@ Código: `src/home.rs`.
 | Grupo | Herramientas | Estado |
 |---|---|---|
 | **Organizar** | **Unir PDF** (abre la pantalla de unir, ver §2) ✅ · Dividir 🔜 · Ordenar páginas ✅ · Rotar ✅ · Números de página 🔜 · Recortar ✅ | |
-| **Convertir** | *Desde PDF:* Word 🔜, Excel 🔜, PowerPoint 🔜, imagen ✅, PDF/A 🔜, Markdown 🔜 · *A PDF:* Word 🔜, Excel 🔜, PowerPoint 🔜, imagen ✅, página web 🔜, escanear 🔜 | |
+| **Convertir** | *Desde PDF:* Word ✅, Excel ✅, PowerPoint ✅, imagen ✅, PDF/A 🔜, Markdown ✅ · *A PDF:* Word ✅, Excel ✅, PowerPoint ✅, imagen ✅, página web ✅, escanear 🔜 (sin documento abierto, piden elegir el PDF) | |
 | **Optimizar** | Comprimir 🔜 · OCR ✅ · Reparar 🔜 | |
 | **Editar y firmar** | Editar ✅ · Firmar 🔜 · Marca de agua 🔜 · Formularios (abre la pestaña) · Comparar 🔜 | |
 | **Seguridad** | Proteger 🔜 · Desbloquear 🔜 · Censurar 🔜 | |
@@ -64,7 +64,7 @@ la tira de pestañas. Código: `src/merge.rs`.
 | Función | Dónde | Estado |
 |---|---|---|
 | Pestañas de documentos | Tira superior · Ctrl+Tab cambia · Ctrl+W cierra | ✅ |
-| Menú **Archivo** | Abrir, Abrir reciente, Crear ▸, Guardar (Ctrl+S), Guardar como (Ctrl+Shift+S), Guardar en carpeta reciente, Exportar a ▸ Imagen/Texto ✅ (resto 🔜), Imprimir (Ctrl+P), Propiedades (Ctrl+D), Preferencias, Salir | ✅ |
+| Menú **Archivo** | Abrir, Abrir reciente, Crear ▸, Guardar (Ctrl+S), Guardar como (Ctrl+Shift+S), Guardar en carpeta reciente, Exportar a ▸ Word, Excel, PowerPoint, Imagen, Texto, HTML, Markdown ✅ (Epub, RTF, PDF/A 🔜), Imprimir (Ctrl+P), Propiedades (Ctrl+D), Preferencias, Salir | ✅ |
 | Guardar / Imprimir / Deshacer / Rehacer | Iconos junto a «Archivo» · Ctrl+Z / Ctrl+Y | ✅ |
 | Tema claro/oscuro, ajustes | Iconos arriba a la derecha | ✅ |
 
@@ -84,7 +84,23 @@ Resaltar ✅ · Subrayar ✅ · Tachar ✅ · Ondulado ✅ · Lápiz 🔜 · Bor
 Cuadro de texto 🔜 · Llamada 🔜 · **Nota** ✅ · Sello 🔜 · Firma 🔜 · Medir 🔜 · **Comentarios** (panel) ✅
 
 ### Convertir
-A imagen ✅ · A texto ✅ · A Word / Excel / PowerPoint / HTML / PDF/A / por lotes 🔜
+A Word ✅ · A Excel ✅ · A PowerPoint ✅ · A imagen ✅ · A texto ✅ · A HTML ✅ · A Markdown ✅ ·
+**Crear PDF desde ▾** Word, Excel, PowerPoint, página web, imágenes ✅ · A PDF/A 🔜 · Por lotes 🔜
+
+Las conversiones desde PDF abren primero la pantalla **«PDF a…»** (una pestaña más, como «Unir PDF»): a la izquierda el archivo, con el botón **+** para elegir otro; a la derecha **Sin OCR / OCR** (con OCR, las páginas escaneadas se leen con el reconocimiento de texto de Windows), en Excel también **Diseño: Una hoja / Varias hojas**, y el botón **Convertir a …**, que pregunta dónde guardar. Código: `src/convscreen.rs`.
+
+Cómo queda cada conversión (código: `src/convert.rs`; Excel en `src/xlsx.rs`):
+
+| Conversión | Resultado |
+|---|---|
+| PDF → Word | Con el aspecto del PDF: márgenes, sangrías, alineación, interlineado y espacios como en el original; letra, tamaño, color, negrita, cursiva y subrayado; tabuladores donde el texto va en columnas; imágenes en su sitio; tablas con su cuadrícula, celdas combinadas, bordes y colores; y las ecuaciones como **ecuaciones de Word** (fracciones, exponentes, subíndices, sumatorios con límites, paréntesis grandes), también las de LaTeX. El texto que el PDF tapa con una imagen no se copia. |
+| PDF → Excel | Las ecuaciones van en una línea («λ = L/W = 1/12», «e^(−μt)», «P₀»). Las tablas se rehacen con las líneas que las dibujan: celdas combinadas, bordes, rellenos, letra, alineación, anchos y altos como en el PDF; el texto de varias líneas va en una sola celda; los números son números de verdad, con el separador decimal que use el documento. «Una hoja» pone todas las páginas seguidas sin repetir título, cabecera ni pie; «Varias hojas», una hoja por página. Sin líneas de tabla, las columnas salen de cómo se alinea el texto. |
+| PDF → PowerPoint | Una diapositiva por página, con la página como imagen (igual que el PDF, no editable). |
+| PDF → HTML / Markdown | Texto con títulos, listas, tablas e imágenes (en HTML van dentro del archivo; en Markdown, en una carpeta «nombre_imagenes»). |
+| Word / Excel / PowerPoint → PDF | Usa Microsoft Office (o LibreOffice si está instalado); el PDF se abre en una pestaña nueva. |
+| Página web → PDF | Dirección o archivo HTML, con Microsoft Edge; se abre en una pestaña nueva. |
+
+Al terminar una conversión desde PDF, el archivo se abre con su programa.
 
 ### Ver
 Alejar/Acercar ✅ · Tamaño real ✅ · Ajustar al ancho ✅ · Ajustar a la página ✅ · Continuo ✅ ·
@@ -148,7 +164,11 @@ Código: `src/editing.rs`, `src/pdfedit.rs`.
 | Sub/superíndices | Recuadro fino propio dentro de la línea |
 
 ## 7. Añadir texto (Inicio o Editar → Añadir texto)
-Clic donde escribir; fuente, tamaño, color y estilos en Propiedades; Intro termina. ✅
+Clic donde escribir: se abre un cuadro con borde azul y seis tiradores (esquinas y centro de arriba y de abajo). **Intro** pasa a otra línea; se termina haciendo clic fuera. Fuente, tamaño, color y estilos en Propiedades. ✅
+
+**Cuadros de texto** (el nuevo y todos los párrafos del PDF en «Editar todo» o «Añadir texto»):
+- Clic dentro: escribir. Clic en el **borde** (cursor de mover): el cuadro queda **seleccionado entero**; **Suprimir** lo borra, Esc lo deja.
+- Arrastrar el borde o el tirador del centro de arriba o de abajo: mover. Tiradores de las esquinas: estirar o encoger a lo ancho (las líneas se reajustan). Círculo de arriba: girar. ✅
 
 ## 8. Paneles laterales (barra de iconos a la izquierda)
 

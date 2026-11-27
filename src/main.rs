@@ -3,11 +3,15 @@
 
 mod app;
 mod chrome;
+mod convert;
+mod convscreen;
 mod dialogs;
+mod docx;
 mod editing;
 mod engine;
 mod fonts;
 mod home;
+mod math;
 mod merge;
 mod notes;
 mod objects;
@@ -24,6 +28,7 @@ mod theme;
 mod update;
 mod viewer;
 mod widgets;
+mod xlsx;
 
 use std::path::PathBuf;
 
@@ -268,6 +273,34 @@ fn main() {
             println!("ERROR: {e}");
             std::process::exit(1);
         }
+        return;
+    }
+    // `--convert <pdf> <salida>`: convierte según la extensión de la salida (docx, xlsx, pptx,
+    // html, md); `--topdf <archivo|url> <salida.pdf>`: lo contrario
+    if let Some(pos) = args.iter().position(|a| a == "--convert" || a == "--topdf") {
+        let (src, out) = (args.get(pos + 1).cloned().unwrap_or_default(), PathBuf::from(args.get(pos + 2).cloned().unwrap_or_default()));
+        let t0 = std::time::Instant::now();
+        let res = if args[pos] == "--convert" {
+            let ext = out.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let target = match ext.as_str() {
+                "docx" => convert::Target::Word,
+                "xlsx" => convert::Target::Excel,
+                "pptx" => convert::Target::PowerPoint,
+                "html" => convert::Target::Html,
+                _ => convert::Target::Markdown,
+            };
+            engine::init_pdfium().and_then(|p| std::fs::read(&src).map_err(|e| e.to_string()).and_then(|b| convert::from_pdf(p, &b, None, target, xlsx::Options { one_sheet: std::env::var("SLIME_XLSX_SHEETS").is_err(), ocr: std::env::var("SLIME_OCR").is_ok() }, &out)))
+        } else {
+            let ext = std::path::Path::new(&src).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let bytes = match ext.as_str() {
+                "docx" | "doc" | "rtf" | "odt" | "txt" => convert::office_to_pdf(convert::Source::Word, std::path::Path::new(&src)),
+                "xlsx" | "xls" | "csv" | "ods" => convert::office_to_pdf(convert::Source::Excel, std::path::Path::new(&src)),
+                "pptx" | "ppt" | "odp" => convert::office_to_pdf(convert::Source::PowerPoint, std::path::Path::new(&src)),
+                _ => convert::web_to_pdf(&src),
+            };
+            bytes.and_then(|b| std::fs::write(&out, b).map_err(|e| e.to_string()))
+        };
+        println!("{:?} en {:.1} s", res, t0.elapsed().as_secs_f32());
         return;
     }
     if args.iter().any(|a| a == "--checkupdate") {

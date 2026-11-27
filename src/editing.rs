@@ -36,6 +36,9 @@ pub struct EditSession {
     pub moved_at: f64,
     /// El párrafo se quedó sin texto: la sesión debe cerrarse.
     pub closed: bool,
+    /// El cuadro del párrafo está seleccionado entero (clic en su borde): sin cursor, y
+    /// Suprimir lo borra.
+    pub boxed: bool,
 }
 
 pub enum EditKey {
@@ -281,6 +284,11 @@ impl EditSession {
     // ------------------------------------------------------------ formato
 
     /// Cambia el formato del texto seleccionado (o de todo el párrafo con `whole`).
+    ///
+    /// Cada línea se busca otra vez por su posición antes de cambiarla: al cambiar el tamaño,
+    /// las líneas de la página pueden cambiar de número. Si cambia el tamaño de líneas
+    /// enteras, el párrafo se vuelve a espaciar en proporción (si no, las líneas se montarían
+    /// o el párrafo se partiría en varios cuadros).
     pub fn restyle(&mut self, style: &TextStyle, whole: bool) -> Res<()> {
         let mut spans = self.sel_spans();
         if spans.is_empty() && whole {
@@ -289,17 +297,118 @@ impl EditSession {
         if spans.is_empty() {
             return Ok(());
         }
+        // todo por posición (línea base, comienzo), que no cambia al cambiar el formato
+        let block: Vec<usize> = self.block_lines();
+        let block_keys: Vec<(f64, f64)> = block.iter().map(|l| self.key_of(*l)).collect();
+        let old_sizes: Vec<f64> = block.iter().map(|l| self.geom.lines[*l].size).collect();
+        let full: Vec<bool> = block.iter().map(|l| spans.iter().any(|(sl, a, b)| sl == l && *a == 0 && *b >= self.geom.lines[*l].len())).collect();
+        let dir = self.geom.lines.get(block[0]).map(|l| l.dir).unwrap_or((1.0, 0.0));
+        let keyed: Vec<((f64, f64), usize, usize)> = spans.iter().map(|(l, a, b)| (self.key_of(*l), *a, *b)).collect();
+        let cursor = (self.key_of(self.line), self.pos);
+        let anchor = self.anchor.map(|(l, p)| (self.key_of(l), p));
+
         let depth = self.mini.undo_depth();
         let mut res = Ok(());
-        // el contenido no cambia de orden, así que los índices de línea se conservan
-        for (l, a, b) in spans {
+        let mut shifts: Vec<f64> = vec![0.0; block_keys.len()];
+        let mut reflowed = false;
+        let old_right = block.iter().filter_map(|l| self.geom.lines[*l].alongs.last().copied()).fold(f64::MIN, f64::max);
+        for ((base, start), a, b) in keyed {
+            let Some(l) = self.geom.find_line(base, start) else { continue };
+            let n = self.geom.lines[l].len();
+            let (a, b) = (a.min(n), b.min(n));
+            if a >= b {
+                continue;
+            }
             if let Err(e) = self.mini.edit(|ed, std| ed.restyle_line(0, l, a, b, style, std).map(|_| ())) {
                 res = Err(e);
                 break;
             }
+            if let Err(e) = self.refresh() {
+                res = Err(e);
+                break;
+            }
+        }
+        // nuevo espaciado: el interlineado crece (o encoge) con el tamaño de las líneas enteras
+        if res.is_ok() {
+            if let Some(new) = style.size {
+                let ratios: Vec<f64> = old_sizes.iter().zip(&full).map(|(old, f)| if *f && *old > 0.1 { new / old } else { 1.0 }).collect();
+                // cada línea cambiada separa en proporción su distancia a la de encima; las de
+                // debajo se mueven lo mismo para no montarse
+                let nrm = (-dir.1, dir.0);
+                let mut acc = 0.0;
+                for k in 1..block_keys.len() {
+                    acc += (block_keys[k].0 - block_keys[k - 1].0) * (ratios[k] - 1.0);
+                    shifts[k] = acc;
+                }
+                let moves: Vec<(usize, (f64, f64))> = block_keys
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .filter(|(k, _)| shifts[*k].abs() > 0.01)
+                    .filter_map(|(k, &(base, start))| self.geom.find_line(base, start).map(|l| (l, (nrm.0 * shifts[k], nrm.1 * shifts[k]))))
+                    .collect();
+                if !moves.is_empty() {
+                    if let Err(e) = self.mini.edit(|ed, std| ed.move_lines(0, &moves, std)) {
+                        res = Err(e);
+                        shifts.iter_mut().for_each(|v| *v = 0.0);
+                    }
+                    let _ = self.refresh();
+                }
+                // el texto vuelve a repartirse en el ancho que tenía el cuadro
+                // (solo con el párrafo entero: con unas líneas sí y otras no, las repartidas se
+                // montarían en las que no cambiaron)
+                if res.is_ok() && full.iter().all(|f| *f) {
+                    let mut done_blocks: Vec<usize> = Vec::new();
+                    for (k, &(base, start)) in block_keys.iter().enumerate() {
+                        if !full[k] {
+                            continue;
+                        }
+                        let Some(l) = self.geom.find_line(base + shifts[k], start) else { continue };
+                        let bi = self.geom.lines[l].block;
+                        if done_blocks.contains(&bi) {
+                            continue;
+                        }
+                        done_blocks.push(bi);
+                        let right = self.geom.blocks[bi].lines.iter().filter_map(|x| self.geom.lines[*x].alongs.last().copied()).fold(f64::MIN, f64::max);
+                        let d = old_right - right;
+                        if d.abs() > 0.5 && self.mini.edit(|ed, std| ed.reflow_block_ex(0, l, 0.0, d, false, std)).is_ok() {
+                            reflowed = true;
+                            let _ = self.refresh();
+                        }
+                    }
+                }
+            }
         }
         self.mini.squash_undo(depth);
         self.refresh()?;
+        // el cursor y la selección siguen en el mismo texto (las líneas de abajo se movieron)
+        let moved = |(base, start): (f64, f64)| -> (f64, f64) {
+            match block_keys.iter().position(|k| (k.0 - base).abs() < 0.01 && (k.1 - start).abs() < 0.01) {
+                Some(k) => (base + shifts[k], start),
+                None => (base, start),
+            }
+        };
+        if reflowed {
+            // las líneas se repartieron de nuevo: queda seleccionado lo que era el párrafo
+            if let Some(l) = self.geom.find_line(block_keys[0].0, block_keys[0].1) {
+                let lines = self.geom.blocks[self.geom.lines[l].block].lines.clone();
+                let last = *lines.last().unwrap_or(&l);
+                self.anchor = if full.iter().all(|f| *f) { Some((l, 0)) } else { None };
+                self.line = last;
+                self.pos = self.geom.lines[last].len();
+            }
+        } else {
+            let (ck, cp) = cursor;
+            let ck = moved(ck);
+            if let Some(l) = self.geom.find_line(ck.0, ck.1) {
+                self.line = l;
+                self.pos = cp;
+            }
+            self.anchor = anchor.and_then(|(k, p)| {
+                let k = moved(k);
+                self.geom.find_line(k.0, k.1).map(|l| (l, p))
+            });
+        }
         self.clamp();
         res
     }
@@ -376,6 +485,27 @@ impl EditSession {
         self.refresh()?;
         self.virt = None;
         self.anchor = None;
+        self.clamp();
+        Ok(())
+    }
+
+    /// Borra un párrafo entero (todas sus líneas). La sesión queda cerrada.
+    pub fn delete_block(&mut self, block: usize) -> Res<()> {
+        let Some(b) = self.geom.blocks.get(block) else { return Ok(()) };
+        let mut lines = b.lines.clone();
+        // de la última a la primera: al quitar una línea, las siguientes cambian de número
+        lines.sort_unstable_by(|a, b| b.cmp(a));
+        self.mini.edit(|ed, std| {
+            for l in &lines {
+                ed.clear_line(0, *l, std)?;
+            }
+            Ok(())
+        })?;
+        self.refresh()?;
+        self.anchor = None;
+        self.virt = None;
+        self.boxed = false;
+        self.closed = true;
         self.clamp();
         Ok(())
     }
@@ -571,7 +701,7 @@ impl DocView {
         let mini = self.doc.single_page(page)?;
         let geom = Rc::new(mini.edit_geom(0)?);
         let Some((line, pos)) = geom.hit(pt) else { return Ok(false) };
-        self.session = Some(EditSession { page, mini, geom, line, pos, anchor: None, virt: None, moved_at: now, closed: false });
+        self.session = Some(EditSession { page, mini, geom, line, pos, anchor: None, virt: None, moved_at: now, closed: false, boxed: false });
         self.forget_page_images(page);
         Ok(true)
     }
@@ -581,7 +711,7 @@ impl DocView {
         let mini = self.doc.single_page(page)?;
         let geom = Rc::new(mini.edit_geom(0)?);
         let Some(line) = geom.blocks.get(block).and_then(|b| b.lines.first().copied()) else { return Ok(false) };
-        self.session = Some(EditSession { page, mini, geom, line, pos: 0, anchor: None, virt: None, moved_at: now, closed: false });
+        self.session = Some(EditSession { page, mini, geom, line, pos: 0, anchor: None, virt: None, moved_at: now, closed: false, boxed: false });
         self.forget_page_images(page);
         Ok(true)
     }
@@ -597,6 +727,7 @@ impl DocView {
         };
         match hit {
             Some((line, pos)) => {
+                s.boxed = false;
                 if extend {
                     if s.anchor.is_none() {
                         s.anchor = Some((s.line, s.pos));

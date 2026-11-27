@@ -91,13 +91,14 @@ fn file_menu(
     });
     menu_sep(ui, p);
     w::submenu_item(ui, p, ic::EXPORT, tr("Exportar a", "Export To"), has_doc, |ui| {
-        sub(ui, p, cmds, ic::FILE_DOC, "Word", Cmd::Soon("Exportar a Word", "Export to Word"));
-        sub(ui, p, cmds, ic::FILE_XLS, "Excel", Cmd::Soon("Exportar a Excel", "Export to Excel"));
-        sub(ui, p, cmds, ic::FILE_PPT, "PowerPoint", Cmd::Soon("Exportar a PowerPoint", "Export to PowerPoint"));
+        sub(ui, p, cmds, ic::FILE_DOC, "Word", Cmd::ConvertTo(crate::convert::Target::Word));
+        sub(ui, p, cmds, ic::FILE_XLS, "Excel", Cmd::ConvertTo(crate::convert::Target::Excel));
+        sub(ui, p, cmds, ic::FILE_PPT, "PowerPoint", Cmd::ConvertTo(crate::convert::Target::PowerPoint));
         sub(ui, p, cmds, ic::FILE_IMAGE, tr("Imagen", "Image"), Cmd::ExportImages);
         sub(ui, p, cmds, ic::FILE_TXT, tr("Texto", "Text"), Cmd::ExportText);
         sub(ui, p, cmds, ic::BOOK_OPEN, "Epub", Cmd::Soon("Exportar a Epub", "Export to Epub"));
-        sub(ui, p, cmds, ic::FILE_HTML, "HTML", Cmd::Soon("Exportar a HTML", "Export to HTML"));
+        sub(ui, p, cmds, ic::FILE_HTML, "HTML", Cmd::ConvertTo(crate::convert::Target::Html));
+        sub(ui, p, cmds, ic::MARKDOWN_LOGO, "Markdown", Cmd::ConvertTo(crate::convert::Target::Markdown));
         sub(ui, p, cmds, ic::FILE_TEXT, "RTF", Cmd::Soon("Exportar a RTF", "Export to RTF"));
         sub(ui, p, cmds, ic::ARCHIVE, "PDF/A", Cmd::Soon("Exportar a PDF/A", "Export to PDF/A"));
         sub(ui, p, cmds, ic::FILE_IMAGE, tr("PDF basado en imagen", "Image-based PDF"), Cmd::Soon("PDF basado en imagen", "Image-based PDF"));
@@ -143,7 +144,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     // inicio
-                    let on_home = self.active.is_none() && !self.merge_active;
+                    let on_home = self.active.is_none() && !self.merge_active && !self.conv_active;
                     let (rect, resp) = ui.allocate_exact_size(vec2(46.0, 36.0), Sense::click());
                     if on_home {
                         ui.painter().rect_filled(rect, top_round, p.chrome);
@@ -169,7 +170,7 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 2.0;
                                 for (i, dv) in self.docs.iter().enumerate() {
-                                    let sel = self.active == Some(i) && !self.merge_active;
+                                    let sel = self.active == Some(i) && !self.merge_active && !self.conv_active;
                                     let (rect, resp) = ui.allocate_exact_size(vec2(tab_w, 36.0), Sense::click());
                                     let close_rect = Rect::from_center_size(pos2(rect.max.x - 18.0, rect.center().y), Vec2::splat(22.0));
                                     let close = ui.interact(close_rect, ui.scope_id().with(("close", dv.id)), Sense::click());
@@ -245,6 +246,32 @@ impl App {
                             cmds.push(Cmd::MergeClose);
                         } else if resp.clicked() {
                             cmds.push(Cmd::MergeShow);
+                        }
+                    }
+                    // pestaña de la pantalla «PDF a…», mientras está abierta
+                    if let Some(conv) = &self.conv {
+                        let sel = self.conv_active;
+                        let label = crate::convscreen::title(conv.target);
+                        let tw = crate::widgets::text_width(ui, &label, theme::reg(13.5));
+                        let (rect, resp) = ui.allocate_exact_size(vec2(tw + 76.0, 36.0), Sense::click());
+                        let close_rect = Rect::from_center_size(pos2(rect.max.x - 18.0, rect.center().y), Vec2::splat(22.0));
+                        let close = ui.interact(close_rect, ui.scope_id().with("conv_close"), Sense::click());
+                        let painter = ui.painter();
+                        if sel {
+                            painter.rect_filled(rect, top_round, p.chrome);
+                        } else if resp.hovered() || close.hovered() {
+                            painter.rect_filled(rect.shrink2(vec2(0.0, 3.0)), 8.0, p.hover);
+                        }
+                        painter.text(pos2(rect.min.x + 20.0, rect.center().y), Align2::CENTER_CENTER, ic::SWAP, theme::icon(16.0), if sel { p.accent } else { p.muted });
+                        painter.text(pos2(rect.min.x + 34.0, rect.center().y - 0.5), Align2::LEFT_CENTER, label, theme::reg(13.5), if sel { p.text } else { p.muted });
+                        if close.hovered() {
+                            painter.rect_filled(close_rect, 6.0, p.press);
+                        }
+                        painter.text(close_rect.center(), Align2::CENTER_CENTER, ic::X, theme::icon(12.0), p.icon);
+                        if close.clicked() {
+                            cmds.push(Cmd::ConvClose);
+                        } else if resp.clicked() {
+                            cmds.push(Cmd::ConvShow);
                         }
                     }
                     ui.add_space(4.0);
@@ -430,12 +457,26 @@ impl App {
                 b(ic::CHAT_TEXT, "Comentarios", "Comments", Cmd::ToggleSide(Side::Comments)),
             ],
             RibbonTab::Convert => vec![
-                soon(ic::FILE_DOC, "A Word", "To Word"),
-                soon(ic::FILE_XLS, "A Excel", "To Excel"),
-                soon(ic::FILE_PPT, "A PowerPoint", "To PowerPoint"),
+                b(ic::FILE_DOC, "A Word", "To Word", Cmd::ConvertTo(crate::convert::Target::Word)),
+                b(ic::FILE_XLS, "A Excel", "To Excel", Cmd::ConvertTo(crate::convert::Target::Excel)),
+                b(ic::FILE_PPT, "A PowerPoint", "To PowerPoint", Cmd::ConvertTo(crate::convert::Target::PowerPoint)),
                 b(ic::FILE_IMAGE, "A imagen", "To Image", Cmd::ExportImages),
                 b(ic::FILE_TXT, "A texto", "To Text", Cmd::ExportText),
-                soon(ic::FILE_HTML, "A HTML", "To HTML"),
+                b(ic::FILE_HTML, "A HTML", "To HTML", Cmd::ConvertTo(crate::convert::Target::Html)),
+                b(ic::MARKDOWN_LOGO, "A Markdown", "To Markdown", Cmd::ConvertTo(crate::convert::Target::Markdown)),
+                Item::Sep,
+                Item::Menu {
+                    icon: ic::FILE_PDF,
+                    label: tr("Crear PDF desde", "Create PDF from"),
+                    on: false,
+                    entries: vec![
+                        e(ic::FILE_DOC, "Word…", "Word…", Cmd::ConvertFrom(crate::convert::Source::Word)),
+                        e(ic::FILE_XLS, "Excel…", "Excel…", Cmd::ConvertFrom(crate::convert::Source::Excel)),
+                        e(ic::FILE_PPT, "PowerPoint…", "PowerPoint…", Cmd::ConvertFrom(crate::convert::Source::PowerPoint)),
+                        e(ic::GLOBE, "Página web…", "Web page…", Cmd::ConvertFrom(crate::convert::Source::Web)),
+                        e(ic::IMAGE, "Imágenes…", "Images…", Cmd::CreateFromImages),
+                    ],
+                },
                 Item::Sep,
                 soon(ic::ARCHIVE, "A PDF/A", "To PDF/A"),
                 soon(ic::FILES, "Convertir por lotes", "Batch Convert"),

@@ -4,7 +4,7 @@ use crate::app::{App, Cmd, DocView, Drag, EditBox, Fit, Patch, Tex, TextSel, Too
 use crate::engine::{CharBox, Markup};
 use crate::i18n::tr;
 use crate::icons as ic;
-use crate::theme::{self, tint, Palette};
+use crate::theme::{self, Palette};
 use crate::widgets::{self as w, menu_item, menu_sep};
 use egui::{pos2, vec2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
@@ -122,8 +122,9 @@ fn page_context_menu(ui: &mut egui::Ui, p: &Palette, cmds: &mut Vec<Cmd>, dv: &D
             for (icon, label, cmd) in [
                 (ic::FILE_IMAGE, tr("Imagen", "Image"), Cmd::ExportImages),
                 (ic::FILE_TXT, tr("Texto", "Text"), Cmd::ExportText),
-                (ic::FILE_DOC, "Word", Cmd::Soon("Exportar a Word", "Export to Word")),
-                (ic::FILE_XLS, "Excel", Cmd::Soon("Exportar a Excel", "Export to Excel")),
+                (ic::FILE_DOC, "Word", Cmd::ConvertTo(crate::convert::Target::Word)),
+                (ic::FILE_XLS, "Excel", Cmd::ConvertTo(crate::convert::Target::Excel)),
+                (ic::FILE_PPT, "PowerPoint", Cmd::ConvertTo(crate::convert::Target::PowerPoint)),
             ] {
                 if menu_item(ui, p, icon, label, "", true) {
                     cmds.push(cmd);
@@ -150,7 +151,10 @@ impl App {
         dv.sync_revision();
 
         // Teclado de la edición en el sitio: cada tecla se aplica a la copia de la página.
-        if dv.session.is_some() && !dialog_open {
+        // Si se está escribiendo en otro campo (el buscador de fuentes del panel, por ejemplo),
+        // las teclas son de ese campo y no tocan el texto del PDF.
+        let typing_elsewhere = ui.ctx().memory(|m| m.focused().is_some());
+        if dv.session.is_some() && !dialog_open && !typing_elsewhere {
             use crate::editing::EditKey;
             use egui::{Event, Key};
             let ctx = ui.ctx().clone();
@@ -208,6 +212,23 @@ impl App {
             if copy {
                 if let Some(t) = dv.session.as_ref().map(|s| s.selected_text()).filter(|t| !t.is_empty()) {
                     ctx.copy_text(t);
+                }
+            }
+            // cuadro seleccionado entero: Suprimir (o Retroceso) lo borra; lo demás no escribe
+            if dv.session.as_ref().map(|s| s.boxed).unwrap_or(false) {
+                let delete = keys.iter().any(|k| matches!(k, EditKey::Delete | EditKey::Backspace));
+                keys.clear();
+                if delete {
+                    if let Some(s) = dv.session.as_mut() {
+                        let block = s.geom.lines.get(s.line).map(|l| l.block);
+                        if let Some(b) = block {
+                            if let Err(e) = s.delete_block(b) {
+                                note = Some(e);
+                            }
+                            let page = s.page;
+                            dv.forget_page_images(page);
+                        }
+                    }
                 }
             }
             for k in keys {
@@ -712,16 +733,24 @@ impl App {
                                             ui.painter().rect_stroke(vis, 0.0, Stroke::new(1.5, blue), StrokeKind::Outside);
                                         }
                                     }
-                                    for x in [rr.min.x, rr.max.x] {
-                                        let c = pos2(x, rr.center().y);
+                                    // cuadro seleccionado entero: su contorno marcado
+                                    if dv.session.as_ref().map(|s| s.page == k && s.boxed).unwrap_or(false) {
+                                        let vis = rr.intersect(near);
+                                        if vis.width() > 0.0 && vis.height() > 0.0 {
+                                            ui.painter().rect_filled(vis, 0.0, Color32::from_rgba_unmultiplied(60, 120, 255, 22));
+                                        }
+                                    }
+                                    ui.painter().rect_stroke(rr.intersect(near.expand(2.0)), 0.0, Stroke::new(1.0, blue), StrokeKind::Outside);
+                                    // seis tiradores: las cuatro esquinas y el centro de arriba y de abajo
+                                    for c in six_handles(rr) {
                                         if near.expand(10.0).contains(c) {
                                             ui.painter().circle_filled(c, 4.5, Color32::WHITE);
                                             ui.painter().circle_stroke(c, 4.5, Stroke::new(1.5, blue));
                                         }
                                     }
                                 }
-                                // cursor (parpadea salvo justo después de moverlo)
-                                if let Some(s) = dv.session.as_ref().filter(|s| s.page == k) {
+                                // cursor (parpadea salvo justo después de moverlo); no con el cuadro seleccionado entero
+                                if let Some(s) = dv.session.as_ref().filter(|s| s.page == k && !s.boxed) {
                                     let t = now - s.moved_at;
                                     if t < 0.5 || (t * 1.8) as i64 % 2 == 0 {
                                         let seg = match &s.virt {
@@ -831,22 +860,38 @@ impl App {
                                 _ => false,
                             }
                         };
-                        // tirador lateral del párrafo activo bajo un punto: (página, párrafo, lado derecho)
+                        // tirador de esquina del párrafo activo bajo un punto: (página, párrafo, lado
+                        // derecho); estira el cuadro a lo ancho
                         let size_handle = |dv: &DocView, pos: Option<Pos2>| -> Option<(usize, usize, bool)> {
                             let s = dv.session.as_ref()?;
                             let bi = s.geom.lines.get(s.line)?.block;
                             let b = s.geom.blocks.get(bi).filter(|b| !b.tilted)?;
                             let (_, pr) = shown.iter().find(|(k, _)| *k == s.page)?;
                             let p = pos?;
-                            let y = pr.min.y + (b.rect[1] + b.rect[3]) / 2.0 * scale;
-                            [(false, b.rect[0]), (true, b.rect[2])].into_iter().find(|(_, x)| p.distance(pos2(pr.min.x + x * scale, y)) < 8.0).map(|(right, _)| (s.page, bi, right))
+                            let (top, bot) = (pr.min.y + b.rect[1] * scale, pr.min.y + b.rect[3] * scale);
+                            [(false, b.rect[0]), (true, b.rect[2])]
+                                .into_iter()
+                                .find(|(_, x)| [top, bot].iter().any(|y| p.distance(pos2(pr.min.x + x * scale, *y)) < 8.0))
+                                .map(|(right, _)| (s.page, bi, right))
+                        };
+                        // tirador del centro de arriba o de abajo: (página, párrafo); mueve el cuadro
+                        let move_handle = |dv: &DocView, pos: Option<Pos2>| -> Option<(usize, usize, (f32, f32))> {
+                            let s = dv.session.as_ref()?;
+                            let bi = s.geom.lines.get(s.line)?.block;
+                            let b = s.geom.blocks.get(bi).filter(|b| !b.tilted)?;
+                            let (_, pr) = shown.iter().find(|(k, _)| *k == s.page)?;
+                            let p = pos?;
+                            let cx = pr.min.x + (b.rect[0] + b.rect[2]) / 2.0 * scale;
+                            [b.rect[1], b.rect[3]].into_iter().find(|y| p.distance(pos2(cx, pr.min.y + y * scale)) < 8.0).map(|_| (s.page, bi, ((p.x - pr.min.x) / scale, (p.y - pr.min.y) / scale)))
                         };
                         if near_handle(dv, hover) {
                             rotate_cursor(&ctx, hover);
                         } else if size_handle(dv, hover).is_some() {
                             ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                        } else if move_handle(dv, hover).is_some() {
+                            ctx.set_cursor_icon(egui::CursorIcon::Move);
                         }
-                        let on_handle = near_handle(dv, resp.interact_pointer_pos()) || size_handle(dv, resp.interact_pointer_pos()).is_some();
+                        let on_handle = near_handle(dv, resp.interact_pointer_pos()) || size_handle(dv, resp.interact_pointer_pos()).is_some() || move_handle(dv, resp.interact_pointer_pos()).is_some();
                         if resp.drag_started_by(egui::PointerButton::Primary) {
                             let origin = ctx.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
                             if near_handle(dv, origin) {
@@ -858,6 +903,8 @@ impl App {
                                     let x = (o.x - pr.min.x) / scale;
                                     dv.drag = Some(Drag::Resize { page, block, right, from: x, to: x });
                                 }
+                            } else if let Some((page, block, pt)) = move_handle(dv, origin) {
+                                dv.drag = Some(Drag::Block { page, block, from: pt, to: pt });
                             } else if let Some((k, pt)) = origin.and_then(locate) {
                                 let (hit, border) = probe(dv, k, pt);
                                 if let Some(b) = border {
@@ -989,6 +1036,24 @@ impl App {
                         }
                         if resp.clicked() && !on_handle {
                             match over {
+                                // clic en el borde (cursor de mover): el cuadro queda seleccionado
+                                Some((k, _, _, Some(block))) => {
+                                    let same = dv.session.as_ref().map(|s| s.page == k && s.geom.lines.get(s.line).map(|l| l.block) == Some(block)).unwrap_or(false);
+                                    if !same {
+                                        if dv.session.is_some() {
+                                            // se guarda lo que se estaba editando antes de cambiar de cuadro
+                                            let _ = dv.end_session();
+                                            dv.after_change();
+                                        }
+                                        if let Err(e) = dv.start_session_at_block(k, block, now) {
+                                            note = Some(e);
+                                        }
+                                    }
+                                    if let Some(s) = dv.session.as_mut() {
+                                        s.boxed = true;
+                                        s.anchor = None;
+                                    }
+                                }
                                 Some((k, pt, true, _)) => {
                                     if dv.session.as_ref().map(|s| s.page) == Some(k) {
                                         dv.session_click(pt, shift, now);
@@ -1014,6 +1079,7 @@ impl App {
                                             text: String::new(),
                                             size,
                                             focus: true,
+                                            boxed: false,
                                         });
                                     } else if let Some(Err(e)) = dv.edit_geo.get(&k).map(|g| (**g).clone()) {
                                         // la página no se puede editar: se explica por qué
@@ -1352,44 +1418,85 @@ impl App {
                 let mut done: Option<bool> = None;
                 if let Some(eb) = dv.editing.as_mut() {
                     if let Some(pr) = page_rect(eb.page) {
-                        let font = (eb.size * scale * 0.92).clamp(9.0, 96.0);
-                        let wd = ((eb.rect[2] - eb.rect[0]) * scale + 80.0).max(180.0).min(view.width() - 24.0);
-                        let pos = pr.min + vec2(eb.rect[0] * scale - 5.0 - 20.0, eb.rect[1] * scale - 3.0);
-                        let pos = pos2(pos.x.clamp(view.min.x + 2.0, (view.max.x - wd - 12.0).max(view.min.x + 2.0)), pos.y.clamp(view.min.y + 2.0, view.max.y - font - 16.0));
-                        egui::Area::new(egui::Id::unique("edit_box")).order(egui::Order::Foreground).fixed_pos(pos).show(&ctx, |ui| {
-                            // el cuadro imita el papel: fondo blanco y texto negro en cualquier tema
+                        // el texto se ve del tamaño que tendrá en la página
+                        let font = (eb.size * scale).clamp(6.0, 200.0);
+                        let widest = eb.text.split('\n').map(|l| ui.painter().layout_no_wrap(format!("{l} "), theme::reg(font), Color32::BLACK).size().x).fold(0.0f32, f32::max);
+                        let rows = eb.text.split('\n').count().max(1);
+                        // alto de cada renglón tal como lo pone el cuadro de texto (dos renglones menos uno)
+                        let one = ui.painter().layout_no_wrap("Ág".into(), theme::reg(font), Color32::BLACK).size().y;
+                        let two = ui.painter().layout_no_wrap("Ág\nÁg".into(), theme::reg(font), Color32::BLACK).size().y;
+                        let row_h = (two - one).max(one);
+                        let size = vec2((widest + font * 0.6).max(font * 2.5), rows as f32 * row_h);
+                        let pad = 5.0;
+                        let outer = Rect::from_min_size(pr.min + vec2(eb.rect[0] * scale, eb.rect[1] * scale), size).expand(pad);
+                        let blue = Color32::from_rgb(70, 130, 255);
+                        egui::Area::new(egui::Id::unique("edit_box")).order(egui::Order::Foreground).fixed_pos(outer.min).show(&ctx, |ui| {
+                            // el texto va en negro sobre el papel en cualquier tema
                             ui.visuals_mut().override_text_color = Some(Color32::BLACK);
                             ui.visuals_mut().selection.bg_fill = Color32::from_rgb(0xb9, 0xd3, 0xff);
                             ui.visuals_mut().text_cursor.stroke = Stroke::new(1.5, Color32::BLACK);
-                            let frame = egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.5, tint::ROSE)).inner_margin(egui::Margin::symmetric(4, 2));
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                // asa para mover el cuadro antes de confirmarlo
-                                let (gr, grip) = ui.allocate_exact_size(vec2(20.0, font + 10.0), Sense::drag());
-                                ui.painter().rect_filled(gr, 3.0, tint::ROSE);
-                                ui.painter().text(gr.center(), egui::Align2::CENTER_CENTER, ic::ARROWS_OUT_CARDINAL, theme::icon(13.0), Color32::WHITE);
-                                if grip.hovered() || grip.dragged() {
+                            let (area, _) = ui.allocate_exact_size(outer.size(), Sense::hover());
+                            // fondo de papel: lo de debajo no se mezcla con lo que se escribe
+                            ui.painter().rect_filled(area.shrink(2.0), 0.0, Color32::WHITE);
+                            if eb.boxed {
+                                ui.painter().rect_filled(area.shrink(2.0), 0.0, Color32::from_rgba_unmultiplied(60, 120, 255, 22));
+                            }
+                            // Intro pasa a otra línea; se termina haciendo clic fuera
+                            let r = ui.put(
+                                area.shrink(pad),
+                                egui::TextEdit::multiline(&mut eb.text)
+                                    .font(theme::reg(font))
+                                    .desired_width(area.width() - 2.0 * pad)
+                                    .desired_rows(rows)
+                                    .text_color(Color32::BLACK)
+                                    .frame(egui::Frame::NONE)
+                                    .margin(egui::Margin::ZERO),
+                            );
+                            // borde: agarrarlo mueve el cuadro; un clic lo selecciona entero
+                            let t = 6.0;
+                            let strips = [
+                                Rect::from_min_max(area.min, pos2(area.max.x, area.min.y + t)),
+                                Rect::from_min_max(pos2(area.min.x, area.max.y - t), area.max),
+                                Rect::from_min_max(area.min, pos2(area.min.x + t, area.max.y)),
+                                Rect::from_min_max(pos2(area.max.x - t, area.min.y), area.max),
+                            ];
+                            let mut on_border = false;
+                            for (i, sr) in strips.iter().enumerate() {
+                                let br = ui.interact(*sr, ui.scope_id().with(("edit_box_border", i)), Sense::click_and_drag());
+                                if br.hovered() || br.dragged() || br.is_pointer_button_down_on() {
+                                    on_border = true;
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
                                 }
-                                if grip.dragged() {
-                                    let d = grip.drag_delta() / scale;
+                                if br.dragged() {
+                                    let d = br.drag_delta() / scale;
                                     eb.rect = [eb.rect[0] + d.x, eb.rect[1] + d.y, eb.rect[2] + d.x, eb.rect[3] + d.y];
                                 }
-                                let r = ui.add(
-                                    egui::TextEdit::singleline(&mut eb.text)
-                                        .font(theme::reg(font))
-                                        .desired_width(wd)
-                                        .text_color(Color32::BLACK)
-                                        .frame(frame),
-                                );
-                                let on_grip = grip.hovered() || grip.dragged() || grip.is_pointer_button_down_on();
-                                if std::mem::take(&mut eb.focus) || (on_grip && !r.has_focus()) {
-                                    r.request_focus();
+                                if br.clicked() {
+                                    eb.boxed = true;
                                 }
-                                if r.lost_focus() && !on_grip {
-                                    done = Some(!ui.input(|i| i.key_pressed(egui::Key::Escape)));
+                            }
+                            let frame = area.shrink(2.0);
+                            ui.painter().rect_stroke(frame, 0.0, Stroke::new(1.0, blue), StrokeKind::Inside);
+                            for c in six_handles(frame) {
+                                ui.painter().circle_filled(c, 4.5, Color32::WHITE);
+                                ui.painter().circle_stroke(c, 4.5, Stroke::new(1.5, blue));
+                            }
+                            if r.clicked() || r.gained_focus() {
+                                eb.boxed = false;
+                            }
+                            if std::mem::take(&mut eb.focus) {
+                                r.request_focus();
+                            }
+                            if eb.boxed {
+                                // seleccionado entero: Suprimir lo quita, Esc lo deja escrito
+                                if ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
+                                    done = Some(false);
+                                } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                    done = Some(true);
                                 }
-                            });
+                            } else if r.lost_focus() && !on_border {
+                                done = Some(!ui.input(|i| i.key_pressed(egui::Key::Escape)) || !eb.text.trim().is_empty());
+                            }
                         });
                     }
                 }
@@ -1414,6 +1521,11 @@ impl App {
             );
         }
     }
+}
+
+/// Los seis tiradores de un cuadro de texto: las cuatro esquinas y el centro de arriba y de abajo.
+fn six_handles(r: Rect) -> [Pos2; 6] {
+    [r.left_top(), r.center_top(), r.right_top(), r.left_bottom(), r.center_bottom(), r.right_bottom()]
 }
 
 /// Esquinas del contorno de un párrafo en pantalla (sigue la inclinación del texto).

@@ -2046,6 +2046,13 @@ impl Editor {
     /// Se respetan los saltos de línea «de verdad»: los que el documento hizo aunque la palabra
     /// siguiente cabía (fin de párrafo), los cambios de sangría y los huecos en blanco.
     pub fn reflow_block(&mut self, page: usize, line_idx: usize, d_left: f64, d_right: f64, std: StdWidths) -> Res<()> {
+        self.reflow_block_ex(page, line_idx, d_left, d_right, true, std)
+    }
+
+    /// Como `reflow_block`. Con `keep_fitted` en false no se toma como fin de párrafo una
+    /// línea solo porque la palabra siguiente cabía (tras cambiar el tamaño de la letra esa
+    /// comparación ya no vale); siguen valiendo los cambios de sangría y los huecos.
+    pub fn reflow_block_ex(&mut self, page: usize, line_idx: usize, d_left: f64, d_right: f64, keep_fitted: bool, std: StdWidths) -> Res<()> {
         let model = self.model(page, std)?;
         let block = model.lines.get(line_idx).ok_or("line")?.block;
         let ids = model.blocks.get(block).ok_or("block")?.lines.clone();
@@ -2093,7 +2100,7 @@ impl Editor {
                 Some(&ni) => {
                     let n = &model.lines[ni];
                     // la palabra siguiente cabía y aun así se cambió de línea
-                    let fitted = l.end() + 0.28 * l.size + first_word(n) <= old_right + 0.5;
+                    let fitted = keep_fitted && l.end() + 0.28 * l.size + first_word(n) <= old_right + 0.5;
                     // la línea siguiente no empieza donde las de continuación de este párrafo
                     let indent = cont.map(|c| (n.start() - c).abs() > 0.5 * l.size).unwrap_or(false);
                     let blank = l.base - n.base > 1.5 * lead;

@@ -143,6 +143,11 @@ pub enum Cmd {
     MergeRun,
     MergeClose,
     MergeShow,
+    /// Pantalla «PDF a…»: volver a ella, cerrarla, elegir otro PDF y convertir.
+    ConvShow,
+    ConvClose,
+    ConvPick,
+    ConvRun,
     MergeZoom(usize),
     MergeRemove(usize),
     ImageCopy,
@@ -181,6 +186,12 @@ pub enum Cmd {
     About,
     /// Buscar ahora una versión nueva (avisa también si ya está al día).
     CheckUpdates,
+    /// Convertir el PDF (el abierto, o uno que se elige) a otro formato.
+    ConvertTo(crate::convert::Target),
+    /// Convertir un archivo de otro formato a PDF.
+    ConvertFrom(crate::convert::Source),
+    /// Guardar como PDF la página web de esa dirección (o archivo HTML).
+    ConvertWeb(String),
     ToggleTheme,
     Exit,
     /// Función que todavía no está programada.
@@ -233,6 +244,9 @@ pub struct Format {
     pub spacing: f32,
     /// Texto escrito en el buscador de fuentes del panel.
     pub font_filter: String,
+    /// Línea (página, línea) donde estaba el cursor de edición la última vez: al pasar a otra,
+    /// el panel vuelve a mostrar la fuente de ese texto.
+    pub caret_at: Option<(usize, usize)>,
 }
 
 /// Qué cambió el usuario en el panel de propiedades (para aplicarlo al texto seleccionado).
@@ -276,6 +290,7 @@ impl Default for Format {
             color_set: false,
             spacing: 0.0,
             font_filter: String::new(),
+            caret_at: None,
         }
     }
 }
@@ -409,6 +424,8 @@ pub enum Dialog {
     Password { path: PathBuf, input: String, wrong: bool },
     /// Hay una versión nueva publicada.
     Update(crate::update::Release),
+    /// Dirección de la página web que se quiere guardar como PDF.
+    WebUrl(String),
 }
 
 pub struct Tex {
@@ -489,6 +506,8 @@ pub struct EditBox {
     pub text: String,
     pub size: f32,
     pub focus: bool,
+    /// El cuadro está seleccionado entero (clic en su borde): Suprimir lo quita.
+    pub boxed: bool,
 }
 
 #[derive(Default)]
@@ -801,8 +820,13 @@ pub struct App {
     /// Pantalla «Unir PDF» (con sus archivos) y si es la que se está viendo.
     pub merge: Option<crate::merge::MergeState>,
     pub merge_active: bool,
+    /// Pantalla «PDF a…» (opciones de la conversión) y si es la que se ve.
+    pub conv: Option<crate::convscreen::ConvState>,
+    pub conv_active: bool,
     /// Comprobación de versiones en marcha: (respuesta, la pidió el usuario).
     pub update_rx: Option<(std::sync::mpsc::Receiver<crate::update::Check>, bool)>,
+    /// Conversión de formato en marcha.
+    pub convert_rx: Option<std::sync::mpsc::Receiver<crate::convert::Done>>,
     pub settings: Settings,
     pub pal: Palette,
     applied_dark: Option<bool>,
@@ -896,7 +920,10 @@ impl App {
             active: None,
             merge: None,
             merge_active: false,
+            conv: None,
+            conv_active: false,
             update_rx: None,
+            convert_rx: None,
             settings,
             pal: theme::palette(true),
             applied_dark: None,
@@ -1102,6 +1129,11 @@ impl App {
 
     pub fn open_with_password(&mut self, ctx: &egui::Context, path: PathBuf, password: String) {
         self.open_path(ctx, path, Some(password));
+    }
+
+    /// Abre un PDF recién creado (convertido) en una pestaña nueva, sin guardar.
+    pub fn open_new_pdf(&mut self, ctx: &egui::Context, bytes: Vec<u8>, name: String) {
+        self.new_doc_from_bytes(ctx, bytes, name);
     }
 
     fn new_doc_from_bytes(&mut self, ctx: &egui::Context, bytes: Vec<u8>, name: String) {
@@ -1373,19 +1405,32 @@ impl App {
             Cmd::Home => {
                 self.active = None;
                 self.merge_active = false;
+                self.conv_active = false;
             }
             Cmd::Activate(i) => {
                 if i < self.docs.len() {
                     self.active = Some(i);
                     self.merge_active = false;
+                    self.conv_active = false;
                 }
             }
             Cmd::MergeShow => {
                 if self.merge.is_some() {
                     self.active = None;
                     self.merge_active = true;
+                    self.conv_active = false;
                 }
             }
+            Cmd::ConvShow => {
+                if self.conv.is_some() {
+                    self.active = None;
+                    self.conv_active = true;
+                    self.merge_active = false;
+                }
+            }
+            Cmd::ConvClose => self.conv_close(),
+            Cmd::ConvPick => self.conv_pick(ctx),
+            Cmd::ConvRun => self.conv_run(ctx),
             Cmd::MergeAdd => {
                 let Ok(pdfium) = &self.pdfium else { return };
                 let pdfium = *pdfium;
@@ -1393,6 +1438,7 @@ impl App {
                     let bad = self.merge.get_or_insert_with(Default::default).add(ctx, pdfium, files);
                     self.active = None;
                     self.merge_active = true;
+                    self.conv_active = false;
                     if let Some(e) = bad.first() {
                         self.fail(ctx, format!("{} ({e})", tr("Algún archivo no se pudo abrir", "Some file could not be opened")));
                     }
@@ -2154,7 +2200,7 @@ impl App {
                     if dv.add_text {
                         dv.tool = Tool::Select;
                         dv.show_props = true;
-                        self.say(ctx, tr("Haz clic donde quieras escribir. Intro para terminar.", "Click where you want to type. Press Enter to finish."));
+                        self.say(ctx, tr("Haz clic donde quieras escribir. Intro pasa a otra línea; haz clic fuera para terminar.", "Click where you want to type. Enter starts a new line; click outside to finish."));
                     }
                 }
             }
@@ -2181,9 +2227,21 @@ impl App {
                     return;
                 }
                 let Some(info) = dv.doc.pages.get(eb.page).copied() else { return };
-                // la línea base queda a 0,8 de la altura del cuadro
-                let (x, y) = info.to_pdf(eb.rect[0], eb.rect[1] + eb.size * 0.8);
-                let res = style.and_then(|st| dv.doc.edit(|ed, std| ed.add_text(eb.page, x as f64, y as f64, eb.text.trim_end(), eb.size as f64, &st, std, info.rot)));
+                // una línea del PDF por cada línea del cuadro; la primera línea base queda a 0,8
+                // de la letra y las siguientes, un interlineado (1,2 veces la letra) más abajo
+                let lines: Vec<String> = eb.text.trim_end().split('\n').map(|l| l.trim_end().to_string()).collect();
+                let res = style.and_then(|st| {
+                    dv.doc.edit(|ed, std| {
+                        for (i, l) in lines.iter().enumerate() {
+                            if l.trim().is_empty() {
+                                continue;
+                            }
+                            let (x, y) = info.to_pdf(eb.rect[0], eb.rect[1] + eb.size * 0.8 + i as f32 * eb.size * 1.2);
+                            ed.add_text(eb.page, x as f64, y as f64, l, eb.size as f64, &st, std, info.rot)?;
+                        }
+                        Ok(())
+                    })
+                });
                 dv.after_change();
                 if let Err(e) = res {
                     self.fail(ctx, edit_error(&e));
@@ -2300,6 +2358,9 @@ impl App {
                 }
             }
             Cmd::About => self.dialog = Some(Dialog::About),
+            Cmd::ConvertTo(t) => self.conv_open(ctx, t),
+            Cmd::ConvertFrom(s) => self.convert_from(ctx, s),
+            Cmd::ConvertWeb(u) => self.convert_web(ctx, u),
             Cmd::CheckUpdates => {
                 self.start_update_check(ctx, true);
                 self.say(ctx, tr("Buscando versiones nuevas…", "Checking for new versions…"));
@@ -2537,6 +2598,8 @@ impl App {
                     // grupos de herramientas de la pantalla de inicio
                     g if g.starts_with("homegroup") => self.home_group = g[9..].parse().ok(),
                     "organize" => self.ribbon = RibbonTab::Organize,
+                    "converttab" => self.ribbon = RibbonTab::Convert,
+                    "webdialog" => self.dialog = Some(Dialog::WebUrl(String::new())),
                     "comment" => self.ribbon = RibbonTab::Comment,
                     "copypaste" => {
                         self.cmds.push(Cmd::CopyPages);
@@ -2678,6 +2741,16 @@ impl App {
                 self.merge_active = true;
             }
         }
+        // pantalla «PDF a Excel» con el documento abierto
+        if self.frame == 40 && has("convscreen") {
+            self.cmds.push(Cmd::ConvertTo(crate::convert::Target::Excel));
+        }
+        if self.frame == 50 && has("convsheets") {
+            if let Some(c) = self.conv.as_mut() {
+                c.one_sheet = false;
+                c.ocr = true;
+            }
+        }
         if self.frame == 75 && has("hideannots") {
             self.cmds.push(Cmd::ToggleAnnots);
         }
@@ -2799,11 +2872,66 @@ impl App {
                 self.fmt.underline = true;
                 self.fmt.color = egui::Color32::from_rgb(30, 60, 200);
                 if let Some(dv) = self.cur_mut() {
-                    dv.editing = Some(EditBox { page: 0, line: None, rect: [120.0, 420.0, 300.0, 446.0], old: String::new(), text: "Texto con fuente del sistema".into(), size: 20.0, focus: true });
+                    // «addmulti»: varias líneas, como si se hubiera pulsado Intro; «addboxed»: el cuadro seleccionado entero
+                    let text = if has("addmulti") { "aaaa\naaaa\nwqazaaaa".to_string() } else { "Texto con fuente del sistema".to_string() };
+                    dv.editing = Some(EditBox { page: 0, line: None, rect: [120.0, 420.0, 300.0, 446.0], old: String::new(), text, size: 20.0, focus: !has("addboxed"), boxed: has("addboxed") });
                 }
             }
             if self.frame == 60 && has("addcommit") {
                 self.cmds.push(Cmd::CommitEdit);
+            }
+        }
+        // cambiar el tamaño de varias líneas de un párrafo: SLIME_SIZE puntos (16 por defecto);
+        // con «sizepart» solo se seleccionan las dos primeras líneas
+        if has("sizesel") {
+            let now = ctx.input(|i| i.time);
+            let frame = self.frame;
+            if frame == 40 {
+                self.cmds.push(Cmd::ToggleEditAll);
+            }
+            if frame == 48 {
+                self.fmt.size = std::env::var("SLIME_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(16.0);
+                let part = has("sizepart");
+                if let Some(dv) = self.cur_mut() {
+                    let _ = dv.start_session(0, (300.0, 132.0), now);
+                    if let Some(s) = dv.session.as_mut() {
+                        let lines = s.block_lines();
+                        if let (Some(&first), Some(&last)) = (lines.first(), lines.get(if part { 1 } else { lines.len() - 1 })) {
+                            s.anchor = Some((first, 0));
+                            s.line = last;
+                            s.pos = s.geom.lines[last].len();
+                        }
+                    }
+                }
+            }
+            if frame == 52 {
+                self.cmds.push(Cmd::Fmt(FmtAct::Size));
+            }
+        }
+        // «Editar todo» con el cuadro de un párrafo seleccionado entero (como al hacer clic en su borde);
+        // con «boxdelete», además se borra con Suprimir
+        if has("boxsel") {
+            let now = ctx.input(|i| i.time);
+            let frame = self.frame;
+            if frame == 40 {
+                self.cmds.push(Cmd::ToggleEditAll);
+            }
+            if let Some(dv) = self.cur_mut() {
+                if frame == 48 {
+                    let _ = dv.start_session(0, (300.0, 132.0), now);
+                    if let Some(s) = dv.session.as_mut() {
+                        s.boxed = true;
+                    }
+                }
+                if frame == 56 && has("boxdelete") {
+                    if let Some(s) = dv.session.as_mut() {
+                        if let Some(b) = s.geom.lines.get(s.line).map(|l| l.block) {
+                            let _ = s.delete_block(b);
+                        }
+                        let page = s.page;
+                        dv.forget_page_images(page);
+                    }
+                }
             }
         }
         if has("editline") {
@@ -3163,6 +3291,8 @@ impl App {
         self.tab_strip(ui);
         if self.merge_active && self.merge.is_some() {
             self.merge_ui(ui);
+        } else if self.conv_active && self.conv.is_some() {
+            self.conv_ui(ui);
         } else if self.cur().is_some() {
             self.ribbon_ui(ui);
             self.status_bar(ui);
@@ -3186,6 +3316,7 @@ impl App {
         }
         self.poll_ocr(&ctx);
         self.poll_update(&ctx);
+        self.poll_convert(&ctx);
         self.dialogs(&ctx);
         self.toast_ui(&ctx);
 

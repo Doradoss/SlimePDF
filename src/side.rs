@@ -635,7 +635,8 @@ impl App {
         ];
         // El panel cambia según lo que se esté haciendo: texto, marcas o datos del documento.
         let text_mode = dv.edit_all || dv.add_text;
-        let editing_existing = dv.edit_all;
+        // también al escribir en un párrafo del PDF desde «Añadir texto»
+        let editing_existing = dv.edit_all || dv.session.is_some();
         let mark_mode = !text_mode && (dv.mark_tool.is_some() || dv.sel_text.is_some());
         // con una marca seleccionada, el panel cambia esa marca
         let sel_mark = if text_mode { None } else { dv.sel_mark.clone() };
@@ -660,10 +661,27 @@ impl App {
         // texto que hay bajo el cursor de edición (para mostrar su fuente, tamaño e interlineado)
         let line = dv.session.as_ref().and_then(|s| s.geom.lines.get(s.line));
         let has_session = line.is_some();
-        let ctx_font = line.map(|l| l.font.clone()).unwrap_or_default();
+        // nombre de la familia, como en la lista de fuentes («Times-Roman» → «Times»)
+        // (las fuentes sin nombre de verdad, «CIDFont+F1», se muestran tal cual)
+        let ctx_font = line
+            .map(|l| {
+                let fam = crate::convert::family(&l.font);
+                if fam == "Arial" && !l.font.to_lowercase().contains("arial") {
+                    l.font.split_once('+').map(|(_, r)| r.to_string()).unwrap_or_else(|| l.font.clone())
+                } else {
+                    fam
+                }
+            })
+            .unwrap_or_default();
+        let caret = dv.session.as_ref().map(|s| (s.page, s.line));
         let ctx_size = line.map(|l| l.size as f32).unwrap_or(0.0);
         let leading = line.map(|l| (l.leading as f32, l.size as f32));
         let fmt = &mut self.fmt;
+        // el cursor pasó a otra línea: se muestra (y se usa al escribir) la fuente de ese texto
+        if caret.is_some() && caret != fmt.caret_at {
+            fmt.font.clear();
+        }
+        fmt.caret_at = caret;
         egui::Panel::right("props_panel")
             .resizable(false)
             .exact_size(280.0)
