@@ -1,0 +1,7 @@
+/target/
+/release/
+*.pdb
+
+# archivos del sistema
+Thumbs.db
+desktop.ini

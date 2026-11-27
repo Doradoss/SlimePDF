@@ -1,0 +1,51 @@
+[package]
+name = "slimepdf"
+version = "1.0.0"
+edition = "2021"
+description = "SlimePDF - lector y editor de PDF"
+build = "build.rs"
+
+[[bin]]
+name = "SlimePDF"
+path = "src/main.rs"
+
+[dependencies]
+egui = "0.37"
+egui-winit = { version = "0.37", default-features = false, features = ["clipboard"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+softbuffer = { version = "0.4", default-features = false }
+# Rasterizador por CPU para egui (su biblioteca se llama egui_software_backend).
+hdrshot-egui-backend = "0.2"
+bytemuck = "1"
+raw-window-handle = "0.6"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+pdfium-render = { version = "0.9", default-features = false, features = ["image_025", "thread_safe", "pdfium_latest"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp", "tiff"] }
+rfd = "0.18"
+# Edición directa del contenido de las páginas (texto, borrador).
+lopdf = { version = "0.47", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "7"
+resvg = "0.49"
+fontdb = "0.24"
+ttf-parser = "0.25"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing", "Win32_Networking_WinHttp", "Win32_Storage_Xps", "Win32_Security", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }
+
+[build-dependencies]
+resvg = "0.49"
+ico = "0.4"
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
