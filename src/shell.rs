@@ -169,13 +169,25 @@ impl Running {
                 let _ = writeln!(f, "{} eventos={} causas={:?}", self.last_paint.elapsed().as_millis(), raw.events.len(), causes);
             }
         }
+        let scripted = self.app.script_input(&self.ctx, &mut raw);
         let app = &mut self.app;
-        let out = self.ctx.run_ui(raw, |ui| app.ui(ui));
+        let mut out = self.ctx.run_ui(raw, |ui| app.ui(ui));
         let t_ui = self.last_paint.elapsed().as_secs_f32() * 1000.0;
+        if scripted {
+            self.schedule(Instant::now());
+        }
+        if scripted {
+            // las pruebas no tocan el portapapeles ni abren el navegador del usuario
+            out.platform_output.commands.clear();
+        }
         self.state.handle_platform_output(&self.window, out.platform_output);
 
         let mut actions = Vec::new();
-        for (_, vo) in out.viewport_output {
+        for (_, mut vo) in out.viewport_output {
+            if scripted {
+                // mover o redimensionar la ventana dejaría el guion esperando al ratón de verdad
+                vo.commands.retain(|c| !matches!(c, egui::ViewportCommand::StartDrag | egui::ViewportCommand::BeginResize(_)));
+            }
             egui_winit::process_viewport_commands(&self.ctx, &mut self.info, vo.commands, &self.window, &mut actions);
         }
 
@@ -207,8 +219,17 @@ impl Running {
             let mut target = BufferMutRef::new(bytemuck::cast_slice_mut(&mut buffer), w.get() as usize, h.get() as usize);
             self.renderer.render(&mut target, &prims, &out.textures_delta, out.pixels_per_point);
         }
+        // ya están aplicadas (egui comprueba en desarrollo que no se pierda ninguna)
+        out.textures_delta.clear();
         let t_render = self.last_paint.elapsed().as_secs_f32() * 1000.0;
         self.app.frame_parts = [t_ui, t_tess - t_ui, t_render - t_tess];
+        if let Some(path) = self.app.script.as_mut().and_then(|s| s.shot.take()) {
+            let px: &[[u8; 4]] = bytemuck::cast_slice(&buffer);
+            let rgba: Vec<u8> = px.iter().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+            if let Some(img) = image::RgbaImage::from_raw(w.get(), h.get(), rgba) {
+                let _ = img.save(path);
+            }
+        }
         if let Some(path) = self.app.take_screenshot_request() {
             let px: &[[u8; 4]] = bytemuck::cast_slice(&buffer);
             let rgba: Vec<u8> = px.iter().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
@@ -222,7 +243,8 @@ impl Running {
 
         if self.first_frame {
             self.first_frame = false;
-            self.window.set_visible(true);
+            // los guiones de prueba trabajan con la ventana oculta
+            self.window.set_visible(!scripted);
         }
         if self.app.exit {
             self.window.set_visible(false);

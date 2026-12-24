@@ -2371,6 +2371,7 @@ dependencies = [
  "egui",
  "egui-winit",
  "fontdb",
+ "getrandom",
  "hdrshot-egui-backend",
  "ico",
  "image",

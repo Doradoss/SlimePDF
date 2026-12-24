@@ -6,10 +6,13 @@ mod chrome;
 mod convert;
 mod convscreen;
 mod dialogs;
+mod doctools;
 mod docx;
+mod draw;
 mod editing;
 mod engine;
 mod fonts;
+mod forms;
 mod home;
 mod math;
 mod merge;
@@ -18,13 +21,18 @@ mod objects;
 mod i18n;
 mod icons;
 mod ocr;
+mod scan;
+mod pagedecor;
 mod panels;
 mod pdfedit;
 mod print;
+mod script;
 mod settings;
+mod shapes;
 mod shell;
 mod side;
 mod theme;
+mod toolsui;
 mod update;
 mod viewer;
 mod widgets;
@@ -233,30 +241,97 @@ fn ocrtest(dir: PathBuf, file: PathBuf) -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     println!("idiomas: {:?}", ocr::languages());
     let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
-    let src = Doc::from_bytes(pdfium, bytes, None, "src.pdf".into(), None).map_err(engine::err)?;
-    let png = dir.join("scan.png");
-    src.render_rgba(0, 1654).ok_or("render")?.save(&png).map_err(|e| e.to_string())?;
-    let scan = engine::images_to_pdf(pdfium, &[png])?;
+    fonts::start_scan();
+    // una foto se pasa a PDF tal cual; de un PDF se saca antes la imagen de su primera página
+    let scan = if engine::is_image(&file) {
+        engine::images_to_pdf(pdfium, &[file.clone()])?
+    } else {
+        let src = Doc::from_bytes(pdfium, bytes, None, "src.pdf".into(), None).map_err(engine::err)?;
+        let png = dir.join("scan.png");
+        src.render_rgba(0, 1654).ok_or("render")?.save(&png).map_err(|e| e.to_string())?;
+        engine::images_to_pdf(pdfium, &[png])?
+    };
     std::fs::write(dir.join("scan.pdf"), &scan).map_err(|e| e.to_string())?;
     let langs: Vec<String> = ocr::languages().into_iter().map(|l| l.0).filter(|t| t.starts_with("es") || t.starts_with("en")).collect();
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let t = std::time::Instant::now();
-    let pages = ocr::run(pdfium, scan.clone(), None, &[0], &langs, 300, &cancel, None)?;
-    println!("reconocido en {:.2} s: {} líneas", t.elapsed().as_secs_f32(), pages[0].lines.len());
     for mode in 0..3u8 {
+        let mut done = ocr::job(pdfium, scan.clone(), None, &[0], &langs, 300, mode, true, &cancel, None)?;
+        println!("reconocido en {:.2} s: {} líneas; enderezado {:?}", t.elapsed().as_secs_f32(), done.pages[0].lines.len(), done.turned);
+        let scan = done.bytes.take().unwrap_or(scan.clone());
         let mut d = Doc::from_bytes(pdfium, scan.clone(), None, "scan.pdf".into(), None).map_err(engine::err)?;
         println!("texto antes: {} caracteres", d.page_text(0).trim().chars().count());
-        let n = ocr::apply(&mut d, &pages, mode)?;
+        let n = ocr::apply(&mut d, &mut done.pages, mode)?;
         let text = d.page_text(0);
         println!("modo {mode}: {n} palabras, {} caracteres. Empieza: {:?}", text.trim().chars().count(), text.trim().chars().take(160).collect::<String>());
         d.save_to(&dir.join(format!("ocr-modo{mode}.pdf")))?;
-        d.render_rgba(0, 1100).ok_or("render")?.save(dir.join(format!("ocr-modo{mode}.png"))).map_err(|e| e.to_string())?;
+        d.render_rgba(0, 1400).ok_or("render")?.save(dir.join(format!("ocr-modo{mode}.png"))).map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+/// Prueba de cambio de tamaño: reduce y agranda cada párrafo (entero y a medias) y comprueba
+/// que sigue siendo un solo cuadro y que no pierde texto.
+fn sizetest(file: PathBuf) -> Result<(), String> {
+    use editing::EditSession;
+    let pdfium = engine::init_pdfium()?;
+    let doc = engine::Doc::from_bytes(pdfium, std::fs::read(&file).map_err(|e| e.to_string())?, None, "x.pdf".into(), None).map_err(engine::err)?;
+    let (mut bad, mut total) = (0, 0);
+    let letters = |g: &engine::EditGeom| g.lines.iter().map(|l| l.text.chars().filter(|c| !c.is_whitespace()).count()).sum::<usize>();
+    for page in 0..doc.page_count().min(6) {
+        let g0 = doc.single_page(page)?.edit_geom(0)?;
+        for (bi, b) in g0.blocks.iter().enumerate() {
+            let size = g0.lines[b.lines[0]].size;
+            for (name, half, seq) in [("entero", 0, vec![0.6, 0.35, 0.15, 1.0]), ("líneas", 1, vec![0.5, 0.2]), ("palabras", 2, vec![0.4]), ("crecer", 0, vec![1.6])] {
+                if half == 1 && b.lines.len() < 2 {
+                    continue;
+                }
+                let mini = doc.single_page(page)?;
+                let geom = std::rc::Rc::new(mini.edit_geom(0)?);
+                let mut s = EditSession { page, mini, geom, line: b.lines[0], pos: 0, anchor: None, virt: None, moved_at: 0.0, closed: false, boxed: false };
+                let n = b.lines.len();
+                match half {
+                    0 => {
+                        s.anchor = Some((b.lines[0], 0));
+                        s.line = b.lines[n - 1];
+                    }
+                    1 => {
+                        s.anchor = Some((b.lines[0], 0));
+                        s.line = b.lines[(n - 1) / 2];
+                    }
+                    _ => {
+                        s.anchor = Some((b.lines[0], g0.lines[b.lines[0]].len() / 2));
+                        s.line = b.lines[n / 2];
+                    }
+                }
+                s.pos = g0.lines[s.line].len();
+                for f in seq {
+                    let st = pdfedit::TextStyle { size: Some(size * f), ..Default::default() };
+                    total += 1;
+                    let r = s.restyle(&st, false);
+                    let (nb, nl) = (s.geom.blocks.len(), letters(&s.geom));
+                    if r.is_err() || nb != g0.blocks.len() || nl != letters(&g0) {
+                        bad += 1;
+                        println!("p{} b{bi} {name} x{f}: {r:?} cuadros {} -> {nb}, letras {} -> {nl} «{}»", page + 1, g0.blocks.len(), letters(&g0), g0.lines[b.lines[0]].text.chars().take(30).collect::<String>());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    println!("{bad} fallos de {total}");
     Ok(())
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(pos) = args.iter().position(|a| a == "--sizetest") {
+        if let Err(e) = sizetest(args.get(pos + 1).map(PathBuf::from).unwrap_or_default()) {
+            println!("ERROR: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(pos) = args.iter().position(|a| a == "--edittest") {
         let dir = args.get(pos + 1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("edittest"));
         let file = args.get(pos + 2).map(PathBuf::from).unwrap_or_default();
@@ -325,7 +400,7 @@ fn main() {
     }
 
     let mut settings = settings::Settings::load();
-    let mut test = app::TestOpts { screenshot: None, actions: Vec::new() };
+    let mut test = app::TestOpts { script: None, screenshot: None, actions: Vec::new() };
     let mut files = Vec::new();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -345,6 +420,11 @@ fn main() {
                     Some("en") => i18n::Lang::En,
                     _ => i18n::Lang::Es,
                 }
+            }
+            // guion de sucesos de ratón y teclado, con la ventana oculta
+            "--script" => {
+                settings.volatile = true;
+                test.script = it.next().map(PathBuf::from);
             }
             "--do" => test.actions.extend(it.next()),
             // No guarda ajustes ni recientes (para pruebas y mediciones).

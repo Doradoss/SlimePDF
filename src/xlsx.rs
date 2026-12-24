@@ -532,7 +532,7 @@ pub(crate) fn ocr_chars(pdfium: &'static Pdfium, bytes: &[u8], password: Option<
     }
     let heights: Vec<f32> = doc.pages().iter().map(|p| p.height().value).collect();
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let pages = crate::ocr::run(pdfium, bytes.to_vec(), password.map(String::from), &empty, &[], 300, &cancel, None)?;
+    let pages = crate::ocr::run(pdfium, bytes.to_vec(), password.map(String::from), &empty, &[], 300, 1, &cancel, None)?;
     for p in pages {
         let ph = heights.get(p.page).copied().unwrap_or(842.0);
         let mut chars = Vec::new();

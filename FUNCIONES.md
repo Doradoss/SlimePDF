@@ -31,11 +31,11 @@ Código: `src/home.rs`.
 
 | Grupo | Herramientas | Estado |
 |---|---|---|
-| **Organizar** | **Unir PDF** (abre la pantalla de unir, ver §2) ✅ · Dividir 🔜 · Ordenar páginas ✅ · Rotar ✅ · Números de página 🔜 · Recortar ✅ | |
+| **Organizar** | **Unir PDF** (abre la pantalla de unir, ver §2) ✅ · Dividir ✅ · Ordenar páginas ✅ · Rotar ✅ · Números de página ✅ · Recortar ✅ | |
 | **Convertir** | *Desde PDF:* Word ✅, Excel ✅, PowerPoint ✅, imagen ✅, PDF/A 🔜, Markdown ✅ · *A PDF:* Word ✅, Excel ✅, PowerPoint ✅, imagen ✅, página web ✅, escanear 🔜 (sin documento abierto, piden elegir el PDF) | |
-| **Optimizar** | Comprimir 🔜 · OCR ✅ · Reparar 🔜 | |
-| **Editar y firmar** | Editar ✅ · Firmar 🔜 · Marca de agua 🔜 · Formularios (abre la pestaña) · Comparar 🔜 | |
-| **Seguridad** | Proteger 🔜 · Desbloquear 🔜 · Censurar 🔜 | |
+| **Optimizar** | Comprimir ✅ · OCR ✅ · Reparar 🔜 | |
+| **Editar y firmar** | Editar ✅ · Firmar ✅ · Marca de agua ✅ · Formularios (abre la pestaña) · Comparar 🔜 | |
+| **Seguridad** | Proteger ✅ · Desbloquear ✅ · Censurar ✅ | |
 
 Las herramientas que necesitan un documento piden abrir uno y saltan a su pestaña.
 
@@ -64,24 +64,24 @@ la tira de pestañas. Código: `src/merge.rs`.
 | Función | Dónde | Estado |
 |---|---|---|
 | Pestañas de documentos | Tira superior · Ctrl+Tab cambia · Ctrl+W cierra | ✅ |
-| Menú **Archivo** | Abrir, Abrir reciente, Crear ▸, Guardar (Ctrl+S), Guardar como (Ctrl+Shift+S), Guardar en carpeta reciente, Exportar a ▸ Word, Excel, PowerPoint, Imagen, Texto, HTML, Markdown ✅ (Epub, RTF, PDF/A 🔜), Imprimir (Ctrl+P), Propiedades (Ctrl+D), Preferencias, Salir | ✅ |
+| Menú **Archivo** | Abrir, Abrir reciente, Crear ▸, Guardar (Ctrl+S), Guardar como (Ctrl+Shift+S), Guardar en carpeta reciente, Exportar a ▸ Word, Excel, PowerPoint, Imagen, Texto, HTML, Markdown PDF basado en imagen ✅ (Epub, RTF, PDF/A 🔜), Guardar como otro ▸ tamaño reducido, aplanado ✅, Imprimir (Ctrl+P), Propiedades (Ctrl+D), Preferencias, Salir | ✅ |
 | Guardar / Imprimir / Deshacer / Rehacer | Iconos junto a «Archivo» · Ctrl+Z / Ctrl+Y | ✅ |
 | Tema claro/oscuro, ajustes | Iconos arriba a la derecha | ✅ |
 
 ## 4. Cinta por pestañas (`src/chrome.rs`, `ribbon_items`)
 
 ### Inicio
-Alejar/Acercar ✅ · Resaltar (paleta de color y opacidad) ✅ · Formas 🔜 · **Editar todo** ✅ ·
-**Añadir texto** ✅ · OCR ✅ · Recortar ✅ · Buscar ✅ · **Dibujar** 🔜 ·
+Alejar/Acercar ✅ · Resaltar (paleta de color y opacidad) ✅ · **Formas** ✅ (§5) · **Editar todo** ✅ ·
+**Añadir texto** ✅ · OCR ✅ · Recortar ✅ · Buscar ✅ · **Dibujar** ✅ · **Enderezar** ✅ (§10) ·
 **Ocultar comentarios / Mostrar comentarios** ✅ (esconde notas y resaltados del dibujo; no los borra)
 
 ### Editar
-Editar todo ✅ · Añadir texto ✅ · Añadir imagen 🔜 · Enlace 🔜 · Marca de agua 🔜 · Fondo 🔜 ·
-Encabezado y pie 🔜 · Numeración Bates 🔜 · Recortar ✅
+Editar todo ✅ · Añadir texto ✅ · Añadir imagen ✅ · Enlace ✅ · Marca de agua ✅ · Fondo ✅ ·
+Encabezado y pie ✅ · Numeración Bates ✅ · Recortar ✅
 
 ### Comentar
-Resaltar ✅ · Subrayar ✅ · Tachar ✅ · Ondulado ✅ · Lápiz 🔜 · Borrador 🔜 · Formas 🔜 ·
-Cuadro de texto 🔜 · Llamada 🔜 · **Nota** ✅ · Sello 🔜 · Firma 🔜 · Medir 🔜 · **Comentarios** (panel) ✅
+Resaltar ✅ · Subrayar ✅ · Tachar ✅ · Ondulado ✅ · Lápiz ✅ · Borrador ✅ · Formas ✅ ·
+Cuadro de texto ✅ · Llamada ✅ · **Nota** ✅ · Sello ✅ · Firma ✅ · Medir ✅ · **Comentarios** (panel) ✅
 
 ### Convertir
 A Word ✅ · A Excel ✅ · A PowerPoint ✅ · A imagen ✅ · A texto ✅ · A HTML ✅ · A Markdown ✅ ·
@@ -104,19 +104,34 @@ Al terminar una conversión desde PDF, el archivo se abre con su programa.
 
 ### Ver
 Alejar/Acercar ✅ · Tamaño real ✅ · Ajustar al ancho ✅ · Ajustar a la página ✅ · Continuo ✅ ·
-Una página / Dos páginas 🔜 · Miniaturas ✅ · Pantalla completa (F11) ✅
+Una página ✅ (la rueda pasa de página) · Dos páginas ✅ · Miniaturas ✅ · Pantalla completa (F11) ✅
 
 ### Organizar
 Insertar ▾ (página en blanco, desde archivo, pegar páginas) ✅ · Eliminar ✅ · Extraer ✅ ·
-Reemplazar ✅ · Dividir 🔜 · Girar izquierda/derecha ✅ · Copiar/Pegar páginas ✅ · Recortar ✅ ·
-Tamaño de página 🔜 · Etiquetas 🔜
+Reemplazar ✅ · Dividir ✅ · Girar izquierda/derecha ✅ · Copiar/Pegar páginas ✅ · Recortar ✅ ·
+Tamaño de página ✅ · Etiquetas ✅
 
 ### Herramientas
-OCR ✅ · Comprimir 🔜 · **Combinar** (directo, sin pantalla de orden) ✅ · Comparar 🔜 · Aplanar 🔜 ·
-Capturar 🔜 · Medir 🔜 · Por lotes 🔜 · Imprimir ✅
+OCR ✅ · Enderezar ✅ · Comprimir ✅ · **Combinar** (directo, sin pantalla de orden) ✅ · Comparar 🔜 · Aplanar ✅ ·
+Capturar 🔜 · Medir ✅ · Por lotes 🔜 · Imprimir ✅
 
-### Formulario y Proteger
-Todos los botones 🔜.
+### Formulario
+Campo de texto ✅ · Casilla ✅ · Opción ✅ · Desplegable ✅ · Lista ✅ · Firma ✅ · Fecha ✅ · Más ▾ Vaciar el
+formulario ✅ · Reconocer formulario 🔜 · Botón 🔜 · Importar/Exportar datos 🔜
+
+Con esta pestaña abierta los campos se **diseñan** (arrastrar para crear, mover, estirar; nombre,
+opciones y demás en Propiedades). Con cualquier otra pestaña se **rellenan** con un clic; Esc
+deja el campo como estaba. Una fecha vacía propone la de hoy.
+
+### Proteger
+| Función | Qué hace |
+|---|---|
+| Contraseña ✅ | Cifrado AES de 256 bits, con contraseña para abrir y límites opcionales (imprimir, copiar, editar). **Se aplica al guardar.** Si se olvida, no hay forma de recuperarla. |
+| Quitar contraseña ✅ | Hace falta saberla. |
+| Marcar para censurar + Aplicar censura ✅ | Marca zonas y las borra de verdad. La página afectada pasa a ser una imagen con texto buscable en lo que no se tapó. «Quitar las zonas» borra las marcas sin aplicar. |
+| Firmar documento ✅ | Firma dibujada o desde una imagen (no lleva certificado). |
+| Quitar datos ocultos ✅ | Metadatos, adjuntos, código y, si se quiere, comentarios y marcadores. |
+| Firma digital, Validar firmas | 🔜 |
 
 ## 5. Visor (la página)
 
@@ -125,16 +140,31 @@ Todos los botones 🔜.
 | Seleccionar texto | Arrastrar sobre texto (herramienta flecha, barra inferior) · Ctrl+A | ✅ |
 | Barra flotante del texto | Aparece al seleccionar: resaltar, subrayar, tachar, ondulado, copiar, editar | ✅ |
 | Seleccionar una zona | Arrastrar en un hueco sin texto; se mueve y redimensiona | ✅ |
-| Barra de la zona | Borrador de contenido ✅ · Guardar como imagen ✅ · OCR de zona 🔜 · Recortar página a la zona ✅ | |
+| Barra de la zona | Borrador de contenido ✅ · Guardar como imagen ✅ · OCR de zona ✅ (copia el texto) · Recortar página a la zona ✅ | |
 | Mano (desplazar) | Icono mano en la barra inferior · rueda del ratón | ✅ |
 | Zoom | Ctrl + rueda · Ctrl+/Ctrl− · Ctrl+0 · control de zoom abajo a la derecha | ✅ |
 | Ir a página | Campo de página en la barra inferior | ✅ |
-| Menú contextual | Clic derecho: copiar, resaltar…, **Añadir nota**, **Añadir nota al texto**, girar, imprimir, exportar | ✅ (marcadores y enlaces 🔜) |
+| Menú contextual | Clic derecho: copiar, resaltar…, **Añadir nota**, **Añadir nota al texto**, girar, imprimir, exportar | ✅ (también añadir marcador y enlace) |
 
 ### Marcas (resaltado, subrayado, tachado, ondulado)
 - Crear: seleccionar texto y elegir la marca, o activar el rotulador en la cinta y arrastrar.
 - **Clic en una marca** → la selecciona: minimenú con colores, comentario, copiar texto, eliminar; **Propiedades** cambia color, opacidad y comentario. Supr la borra.
 - **Doble clic** en una marca → abre su comentario con respuestas.
+
+### Formas y dibujos
+Código: `src/shapes.rs`, `src/draw.rs`.
+
+- **Dibujar**: Inicio o Comentar → **Formas ▾** y arrastrar (Mayús: cuadrado, círculo o línea recta). Polígono, nube y líneas conectadas: un clic por vértice y doble clic o Intro para terminar. **Esc** suelta la herramienta y deja la forma seleccionada.
+- Trece formas: rectángulo, flecha, línea, elipse, líneas conectadas, nube, polígono, marca de verificación, aspa, triángulo, cruz, flecha doblada y bocadillo.
+- **Seleccionada**: tiradores para estirar, círculo de arriba para girar, arrastrar para mover, Ctrl+C/Ctrl+V, Supr, y una barra con comentario, copiar, duplicar y eliminar.
+- **Propiedades**: color, relleno, opacidad, grosor, tipo de línea y puntas de las líneas.
+- **Lápiz / Dibujar** y **Borrador** (borra trozos de lo dibujado a mano).
+- **Cuadro de texto** y **Llamada** (con flecha): doble clic para volver a escribir.
+- **Sello ▾**: diez textos, cuatro con autor y fecha, o una imagen. **Medir**: distancia en cm.
+- Las formas hechas con otros programas también se seleccionan, mueven y borran.
+
+### Enlaces
+**Editar → Enlace** y arrastrar la zona, o seleccionar texto y clic derecho. Va a una dirección web o a una página. Clic para abrirlo; clic derecho para cambiarlo o quitarlo.
 
 ### Notas
 - Crear: **clic derecho → Añadir nota**, o **Comentar → Nota** y clic en la página.
@@ -143,7 +173,7 @@ Todos los botones 🔜.
 - Panel con todas: icono de bocadillo de la barra izquierda o **Comentar → Comentarios**.
 
 ### Imágenes del PDF
-- **Clic en una imagen** → la selecciona y sale su barra: copiar (Ctrl+C) ✅, guardar como ✅, editar ✅, recortar 🔜, reemplazar 🔜, OCR 🔜.
+- **Clic en una imagen** → la selecciona y sale su barra: copiar (Ctrl+C) ✅, guardar como ✅, editar ✅, recortar ✅, reemplazar ✅, OCR ✅.
 - En **Editar todo**: arrastrar la mueve, los tiradores la escalan (esquinas con proporción), Supr la elimina ✅.
 
 ## 6. Editar todo (Inicio o Editar → Editar todo · Ctrl+E)
@@ -177,7 +207,9 @@ Clic donde escribir: se abre un cuadro con borde azul y seis tiradores (esquinas
 | Miniaturas: arrastrar para reordenar, clic derecho (copiar, cortar, pegar, insertar, reemplazar, extraer, girar, OCR, extraer como imagen) | ✅ |
 | Comentarios (todas las notas y marcas comentadas) | ✅ |
 | Buscar (Ctrl+F) con resultados | ✅ |
-| Marcadores, Campos, Adjuntos, Capas, Firmas | 🔜 |
+| Marcadores: añadir, renombrar, ordenar por niveles, eliminar | ✅ |
+| Campos del formulario | ✅ |
+| Adjuntos, Capas, Firmas | 🔜 |
 | **Propiedades** (icono arriba a la derecha): documento, texto, marca o nota según lo seleccionado | ✅ |
 
 ## 9. Imprimir (Ctrl+P · Archivo → Imprimir · Herramientas → Imprimir)
@@ -192,6 +224,10 @@ Código: `src/print.rs`.
 
 ## 10. OCR (Inicio → OCR · Herramientas → OCR)
 Reconoce páginas escaneadas con los idiomas de Windows: capa invisible (buscar/copiar), texto editable, o solo texto. ✅
+El texto editable usa la fuente instalada que más se parece a la impresa, con su negrita, tamaño, color y subrayado; firmas y logotipos se quedan como imagen. Puede enderezar antes las páginas torcidas. ✅
+
+### Enderezar (Inicio → Enderezar · Herramientas → Enderezar)
+Mide sola la inclinación (y la perspectiva, en las fotos), con vista previa y ajuste a mano de −15° a 15°. ✅ Los comentarios de la página no se giran. Código: `src/scan.rs`.
 
 ## 11. Recortar página (Inicio/Editar/Organizar → Recortar)
 Márgenes, intervalo de páginas y vista previa; con una zona seleccionada empieza ajustado a ella. ✅

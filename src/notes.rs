@@ -25,6 +25,8 @@ pub enum Kind {
     Note,
     /// Comentario de un resaltado, subrayado, tachado u ondulado.
     Mark,
+    /// Comentario de una forma, un dibujo o un sello.
+    Shape,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,12 +49,12 @@ pub fn author() -> String {
     std::env::var("USERNAME").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "SlimePDF".into())
 }
 
-fn pdf_date() -> String {
+pub fn pdf_date() -> String {
     chrono::Local::now().format("D:%Y%m%d%H%M%S").to_string()
 }
 
 /// «D:20261119032000…» → «2026/11/19 03:20».
-fn show_date(d: &str) -> String {
+pub fn show_date(d: &str) -> String {
     let s = d.trim_start_matches("D:");
     let n: String = s.chars().take(12).collect();
     if n.len() < 12 || !n.chars().all(|c| c.is_ascii_digit()) {
@@ -62,7 +64,7 @@ fn show_date(d: &str) -> String {
 }
 
 /// Texto de una cadena PDF (UTF-16 con marca de orden, o PDFDocEncoding ≈ Latin-1).
-fn text_of(o: &Object) -> String {
+pub fn text_of(o: &Object) -> String {
     let Object::String(b, _) = o else { return String::new() };
     if b.len() >= 2 && b[0] == 0xFE && b[1] == 0xFF {
         let u: Vec<u16> = b[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
@@ -75,7 +77,7 @@ fn text_of(o: &Object) -> String {
 }
 
 /// Cadena PDF para un texto: tal cual si es ASCII; si no, UTF-16 con marca de orden.
-fn string(s: &str) -> Object {
+pub fn string(s: &str) -> Object {
     if s.is_ascii() {
         return Object::String(s.as_bytes().to_vec(), StringFormat::Literal);
     }
@@ -86,7 +88,7 @@ fn string(s: &str) -> Object {
     Object::String(b, StringFormat::Hexadecimal)
 }
 
-fn num(o: &Object) -> Option<f32> {
+pub fn num(o: &Object) -> Option<f32> {
     match o {
         Object::Integer(i) => Some(*i as f32),
         Object::Real(r) => Some(*r),
@@ -94,7 +96,7 @@ fn num(o: &Object) -> Option<f32> {
     }
 }
 
-fn resolve<'a>(doc: &'a Document, o: &'a Object) -> &'a Object {
+pub fn resolve<'a>(doc: &'a Document, o: &'a Object) -> &'a Object {
     match o {
         Object::Reference(id) => doc.get_object(*id).unwrap_or(o),
         _ => o,
@@ -102,7 +104,7 @@ fn resolve<'a>(doc: &'a Document, o: &'a Object) -> &'a Object {
 }
 
 /// Elementos de `/Annots` de una página (tal cual: referencias o diccionarios).
-fn annots(doc: &Document, pid: ObjectId) -> Vec<Object> {
+pub fn annots(doc: &Document, pid: ObjectId) -> Vec<Object> {
     let Ok(page) = doc.get_dictionary(pid) else { return Vec::new() };
     match page.get(b"Annots").map(|o| resolve(doc, o)) {
         Ok(Object::Array(a)) => a.clone(),
@@ -110,20 +112,20 @@ fn annots(doc: &Document, pid: ObjectId) -> Vec<Object> {
     }
 }
 
-fn set_annots(doc: &mut Document, pid: ObjectId, list: Vec<Object>) -> Res<()> {
+pub fn set_annots(doc: &mut Document, pid: ObjectId, list: Vec<Object>) -> Res<()> {
     let page = doc.get_dictionary_mut(pid).map_err(|e| e.to_string())?;
     page.set("Annots", Object::Array(list));
     Ok(())
 }
 
-fn dict<'a>(doc: &'a Document, o: &'a Object) -> Option<&'a Dictionary> {
+pub fn dict<'a>(doc: &'a Document, o: &'a Object) -> Option<&'a Dictionary> {
     match resolve(doc, o) {
         Object::Dictionary(d) => Some(d),
         _ => None,
     }
 }
 
-fn name<'a>(d: &'a Dictionary, key: &[u8]) -> &'a [u8] {
+pub fn name<'a>(d: &'a Dictionary, key: &[u8]) -> &'a [u8] {
     d.get(key).ok().and_then(|o| o.as_name().ok()).unwrap_or(b"")
 }
 
@@ -139,6 +141,7 @@ pub fn list(ed: &Editor, page: usize) -> Vec<Note> {
         let kind = match name(d, b"Subtype") {
             b"Text" => Kind::Note,
             b"Highlight" | b"Underline" | b"StrikeOut" | b"Squiggly" => Kind::Mark,
+            b"Square" | b"Circle" | b"Line" | b"PolyLine" | b"Polygon" | b"Ink" | b"Stamp" => Kind::Shape,
             _ => continue,
         };
         let get = |k: &[u8]| d.get(k).map(text_of).unwrap_or_default();
@@ -232,7 +235,7 @@ pub fn add(ed: &mut Editor, page: usize, at: (f32, f32), color: [u8; 3], text: &
 
 /// Referencia (y diccionario) de la anotación `index` de la página. Si estaba escrita dentro
 /// de la lista, pasa a ser un objeto propio para poder enlazarle respuestas.
-fn annot_id(ed: &mut Editor, page: usize, index: usize) -> Res<(ObjectId, ObjectId)> {
+pub fn annot_id(ed: &mut Editor, page: usize, index: usize) -> Res<(ObjectId, ObjectId)> {
     let pid = ed.page_ref(page)?;
     let doc = ed.lo();
     let mut list = annots(doc, pid);

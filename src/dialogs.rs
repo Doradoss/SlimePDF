@@ -18,6 +18,8 @@ enum Out {
     Crop,
     /// Mandar a la impresora lo elegido en el diálogo.
     Print,
+    /// Aplicar una herramienta del documento.
+    Tool,
     /// Empezar el reconocimiento de texto.
     Ocr,
     /// Cancelar el reconocimiento en marcha.
@@ -51,6 +53,14 @@ impl App {
                             out = Out::Close;
                         }
                     }
+                    Dialog::Tool(t) => {
+                        title(ui, t.title());
+                        match self.tool_ui(ui, t) {
+                            Some(true) => out = Out::Tool,
+                            Some(false) => out = Out::Close,
+                            None => {}
+                        }
+                    }
                     Dialog::Crop(st) => {
                         title(ui, tr("Recortar página", "Set Crop Box"));
                         match self.crop_ui(ui, st) {
@@ -68,7 +78,8 @@ impl App {
                         }
                     }
                     Dialog::OcrProgress => {
-                        title(ui, tr("Reconociendo texto", "Recognizing text"));
+                        let turning = self.ocr.as_ref().is_some_and(|o| o.mode == crate::ocr::STRAIGHTEN);
+                        title(ui, if turning { tr("Enderezando", "Straightening") } else { tr("Reconociendo texto", "Recognizing text") });
                         if self.ocr_progress_ui(ui) {
                             out = Out::OcrCancel;
                         }
@@ -309,6 +320,13 @@ impl App {
                 }
                 self.dialog = Some(dlg);
             }
+            Out::Tool => {
+                if let Dialog::Tool(t) = dlg {
+                    if let Some(t) = self.tool_apply(ctx, *t) {
+                        self.dialog = Some(Dialog::Tool(Box::new(t)));
+                    }
+                }
+            }
             Out::Print => {
                 if let Dialog::Print(st) = dlg {
                     self.start_print(ctx, &st);
@@ -335,12 +353,13 @@ impl App {
         } else {
             (if p.dark { Color32::from_rgb(0x3a, 0x30, 0x35) } else { Color32::from_rgb(0x2b, 0x1f, 0x25) }, Color32::from_rgb(0xf7, 0xf0, 0xf3), ic::CHECK_CIRCLE, Color32::from_rgb(0xf0, 0xa9, 0xc4))
         };
-        let mut close = false;
         egui::Area::new(egui::Id::unique("toast"))
             .order(egui::Order::Tooltip)
+            // los clics lo atraviesan: tapaba la parte de abajo de la página al dibujar
+            .interactable(false)
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -56.0))
             .show(ctx, |ui| {
-                let r = egui::Frame::new()
+                egui::Frame::new()
                     .fill(bg)
                     .corner_radius(12)
                     .inner_margin(egui::Margin::symmetric(16, 10))
@@ -352,13 +371,7 @@ impl App {
                             ui.add(egui::Label::new(egui::RichText::new(&t.text).font(theme::reg(13.5)).color(fg)).wrap());
                         });
                     });
-                if r.response.interact(egui::Sense::click()).clicked() {
-                    close = true;
-                }
             });
-        if close {
-            self.toast = None;
-        }
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
     }
 }

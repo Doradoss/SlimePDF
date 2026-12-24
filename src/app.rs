@@ -33,6 +33,14 @@ pub enum Fit {
     Page,
 }
 
+/// Cómo se reparten las páginas en el visor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PageMode {
+    Flow,
+    Single,
+    Double,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RibbonTab {
     Home,
@@ -60,6 +68,8 @@ pub enum Cmd {
     OpenIn(PathBuf),
     /// Abre un archivo y va directo a una pestaña de herramientas.
     OpenFor(RibbonTab),
+    /// Elegir un PDF y, si se abre, hacer algo con él.
+    OpenThen(Box<Cmd>),
     OpenPaths(Vec<PathBuf>),
     CreateFromImages,
     CreateBlank,
@@ -75,6 +85,7 @@ pub enum Cmd {
     ZoomOut,
     ZoomTo(f32),
     SetFit(Fit),
+    SetPageMode(PageMode),
     GoToPage(usize),
     SetTool(Tool),
     ToggleSide(Side),
@@ -194,6 +205,18 @@ pub enum Cmd {
     ConvertWeb(String),
     ToggleTheme,
     Exit,
+    /// Formas, dibujo, cuadros de texto y sellos.
+    Draw(crate::draw::DrawCmd),
+    /// Herramientas del documento (marca de agua, dividir, contraseña…).
+    Tool(crate::toolsui::ToolCmd),
+    /// Enlace nuevo en esa zona de la página.
+    LinkNew(usize, [f32; 4]),
+    FieldAdd(usize, [f32; 4], crate::forms::FieldKind),
+    /// Rellenar un campo: página, anotación y valor.
+    FieldValue(usize, usize, String),
+    FieldSet(usize, Box<crate::forms::Field>),
+    /// Firmar en un campo de firma.
+    SignField(usize, [f32; 4]),
     /// Función que todavía no está programada.
     Soon(&'static str, &'static str),
 }
@@ -410,6 +433,7 @@ impl Format {
 }
 
 pub enum Dialog {
+    Tool(Box<crate::toolsui::Tool>),
     Crop(CropState),
     Print(Box<crate::print::PrintState>),
     Ocr(crate::ocr::OcrState),
@@ -475,6 +499,10 @@ impl TextSel {
 
 #[derive(Clone, Copy)]
 pub enum Drag {
+    /// Mover, girar o cambiar de tamaño una forma.
+    Shape { page: usize, index: usize, grab: crate::shapes::Grab, from: crate::shapes::P, to: crate::shapes::P },
+    /// Mover (tirador 8) o cambiar de tamaño un campo de formulario.
+    Field { page: usize, index: usize, handle: u8, from: (f32, f32), to: (f32, f32) },
     /// Selección de texto dentro de la sesión de edición.
     EditSel,
     /// Mover un párrafo en el modo edición: de dónde se agarró y dónde va (puntos de página).
@@ -591,6 +619,33 @@ pub struct DocView {
     pub sel_image: Option<crate::objects::ImgSel>,
     /// Dónde se abrió el menú contextual: (página, punto de la página).
     pub ctx_point: Option<(usize, (f32, f32))>,
+    pub page_mode: PageMode,
+    /// Última vez que la rueda pasó de página (modo de una sola).
+    pub turned_at: f64,
+    /// Dónde está cada página en pantalla (para los guiones de prueba).
+    pub page_rects: Vec<(usize, egui::Rect)>,
+    /// Enlace sobre el que se abrió el menú contextual.
+    pub ctx_link: Option<(usize, crate::doctools::Link)>,
+    /// Herramienta de dibujo activa y lo que se está dibujando con ella.
+    pub draw_tool: Option<crate::draw::DrawTool>,
+    pub draft: Option<crate::draw::Draft>,
+    /// Forma seleccionada: (página, anotación).
+    pub sel_shape: Option<(usize, usize)>,
+    /// Aspecto que se está probando en el panel, aún sin aplicar.
+    pub shape_live: Option<crate::shapes::Style>,
+    pub box_edit: Option<crate::draw::BoxEdit>,
+    pub place: Option<crate::draw::Place>,
+    pub shapes_cache: Option<(u64, std::rc::Rc<Vec<Vec<crate::shapes::Item>>>)>,
+    /// Zonas marcadas para censurar.
+    pub redact: Vec<(usize, [f32; 4])>,
+    pub links_cache: Option<(u64, std::rc::Rc<Vec<Vec<crate::doctools::Link>>>)>,
+    pub books_cache: Option<(u64, std::rc::Rc<Vec<crate::doctools::Bookmark>>)>,
+    /// Marcador al que se le está cambiando el nombre.
+    pub book_edit: Option<(usize, String)>,
+    pub fields_cache: Option<(u64, std::rc::Rc<Vec<Vec<crate::forms::Field>>>)>,
+    pub sel_field: Option<(usize, usize)>,
+    pub field_edit: Option<crate::forms::FieldEdit>,
+    pub field_menu: Option<(usize, crate::forms::Field)>,
 }
 
 impl DocView {
@@ -654,6 +709,25 @@ impl DocView {
             note_tool: false,
             sel_image: None,
             ctx_point: None,
+            page_mode: PageMode::Flow,
+            turned_at: 0.0,
+            page_rects: Vec::new(),
+            ctx_link: None,
+            draw_tool: None,
+            draft: None,
+            sel_shape: None,
+            shape_live: None,
+            box_edit: None,
+            place: None,
+            shapes_cache: None,
+            redact: Vec::new(),
+            links_cache: None,
+            books_cache: None,
+            book_edit: None,
+            fields_cache: None,
+            sel_field: None,
+            field_edit: None,
+            field_menu: None,
         }
     }
 
@@ -809,6 +883,7 @@ pub struct RecentMeta {
 }
 
 pub struct TestOpts {
+    pub script: Option<PathBuf>,
     pub screenshot: Option<PathBuf>,
     pub actions: Vec<String>,
 }
@@ -858,6 +933,18 @@ pub struct App {
     /// Trabajo de impresión en curso: su resultado llega por aquí.
     pub printing: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
     pub ocr: Option<crate::ocr::OcrRun>,
+    /// Aspecto de las próximas formas.
+    pub shape_style: crate::shapes::Style,
+    pub shape_clip: Option<crate::shapes::Shape>,
+    /// Guion de pruebas en marcha.
+    pub script: Option<crate::script::Script>,
+    pub test_ctx: Option<egui::Context>,
+    /// Compresión en marcha: (resultado, documento).
+    pub compressing: Option<(std::sync::mpsc::Receiver<Result<Vec<u8>, String>>, u64)>,
+    /// Lectura del texto de una zona en marcha.
+    pub area_ocr: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// Un diálogo pide cerrarse desde dentro de una de sus acciones.
+    pub dialog_done: Option<bool>,
     /// Duración del último fotograma (lo anota la ventana; se usa en las pruebas).
     pub fmt: Format,
     pub frame_ms: f32,
@@ -914,6 +1001,13 @@ impl App {
     ) -> Self {
         theme::install_fonts(ctx);
         i18n::set(settings.lang);
+        let script = test.script.as_deref().and_then(|p| match crate::script::Script::load(p) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                let _ = std::fs::write(p.with_extension("log"), format!("GUION: {e}"));
+                None
+            }
+        });
         let mut app = App {
             pdfium: engine::init_pdfium(),
             docs: Vec::new(),
@@ -951,6 +1045,13 @@ impl App {
             test_mark: false,
             printing: None,
             ocr: None,
+            shape_style: Default::default(),
+            shape_clip: None,
+            script,
+            test_ctx: None,
+            compressing: None,
+            area_ocr: None,
+            dialog_done: None,
             fmt: Format::default(),
             frame_ms: 0.0,
             frame_parts: [0.0; 3],
@@ -1309,6 +1410,7 @@ impl App {
         match dv.doc.extract(&pages) {
             Ok(bytes) => {
                 self.clip = Some(PageClip { bytes, count: pages.len() });
+                self.shape_clip = None;
                 // Marca en el portapapeles del sistema para que Ctrl+V llegue a la aplicación.
                 ctx.copy_text("SlimePDF".into());
                 true
@@ -1384,6 +1486,7 @@ impl App {
                 | Cmd::ZoomOut
                 | Cmd::ZoomTo(_)
                 | Cmd::SetFit(_)
+                | Cmd::SetPageMode(_)
                 | Cmd::ToggleProps
                 | Cmd::ToggleFullscreen
                 | Cmd::ToggleTheme
@@ -1400,6 +1503,16 @@ impl App {
         );
         if !keeps_session {
             self.commit_session(ctx);
+        }
+        // lo que se está dibujando con el lápiz o escribiendo en un cuadro no se pierde
+        if !keeps_session && !matches!(cmd, Cmd::Draw(_)) {
+            self.flush_draw(ctx);
+        }
+        // al pasar a otra herramienta se suelta la de dibujo
+        if matches!(cmd, Cmd::ToggleEditAll | Cmd::ToggleAddText | Cmd::MarkTool(_) | Cmd::ToggleNoteTool | Cmd::SetTool(_) | Cmd::Crop) {
+            if let Some(dv) = self.cur_mut() {
+                dv.drop_draw();
+            }
         }
         match cmd {
             Cmd::Home => {
@@ -1481,6 +1594,21 @@ impl App {
                     self.run(ctx, Cmd::OpenPaths(files));
                     if self.docs.len() > before || self.active.is_some() {
                         self.ribbon = tab;
+                    }
+                }
+            }
+            Cmd::OpenThen(next) => {
+                if let Some(files) = self.pick_files(false, false, None) {
+                    self.run(ctx, Cmd::OpenPaths(files));
+                    if self.active.is_some() {
+                        // la censura y la contraseña están en Proteger; lo demás, en Editar
+                        self.ribbon = match &*next {
+                            Cmd::Draw(_) | Cmd::Tool(crate::toolsui::ToolCmd::Protect | crate::toolsui::ToolCmd::Unlock) => RibbonTab::Protect,
+                            Cmd::Tool(crate::toolsui::ToolCmd::Split) => RibbonTab::Organize,
+                            Cmd::Tool(crate::toolsui::ToolCmd::Compress) => RibbonTab::Tools,
+                            _ => RibbonTab::Edit,
+                        };
+                        self.cmds.push(*next);
                     }
                 }
             }
@@ -1593,6 +1721,13 @@ impl App {
                     }
                 }
             }
+            Cmd::SetPageMode(m) => {
+                if let Some(dv) = self.cur_mut() {
+                    dv.page_mode = m;
+                    // se sigue viendo la misma página
+                    dv.goto_page = Some(dv.current);
+                }
+            }
             Cmd::GoToPage(i) => {
                 if let Some(dv) = self.cur_mut() {
                     let i = i.min(dv.doc.page_count().saturating_sub(1));
@@ -1670,7 +1805,7 @@ impl App {
                 }
             }
             Cmd::PastePages => {
-                if self.cur().is_none() {
+                if self.cur().is_none() || self.paste_shape(ctx) {
                     return;
                 }
                 match self.clip.as_ref().map(|c| c.bytes.clone()) {
@@ -1957,8 +2092,10 @@ impl App {
                 self.save_note_pop(ctx);
                 let Some(dv) = self.cur_mut() else { return };
                 let Some(n) = dv.notes().get(page).and_then(|v| v.iter().find(|n| n.index == index).cloned()) else { return };
-                if n.kind == crate::notes::Kind::Note {
-                    dv.sel_note = Some((page, index));
+                match n.kind {
+                    crate::notes::Kind::Note => dv.sel_note = Some((page, index)),
+                    crate::notes::Kind::Shape => dv.sel_shape = Some((page, index)),
+                    _ => {}
                 }
                 dv.note_pop = Some(crate::objects::NotePop::new(page, index, n.kind, n.text));
             }
@@ -2376,6 +2513,13 @@ impl App {
                     self.exit_now(ctx);
                 }
             }
+            Cmd::Draw(c) => self.draw_cmd(ctx, c),
+            Cmd::Tool(c) => self.tool_cmd(ctx, c),
+            Cmd::LinkNew(page, r) => self.new_link(page, r),
+            Cmd::FieldAdd(page, r, kind) => self.field_add(ctx, page, r, kind),
+            Cmd::FieldValue(page, i, v) => self.field_value(ctx, page, i, v),
+            Cmd::FieldSet(page, f) => self.field_set(ctx, page, *f),
+            Cmd::SignField(page, r) => self.sign_field(page, r),
             Cmd::Soon(es, en) => {
                 let name = tr(es, en);
                 self.say(ctx, format!("{name}: {}", tr("disponible en una próxima versión", "coming in a future version")));
@@ -2397,6 +2541,8 @@ impl App {
         // en «Editar todo» la imagen seleccionada se puede borrar con Supr; fuera, solo copiar
         let has_image = self.cur().map(|d| d.sel_image.is_some()).unwrap_or(false);
         let image_edit = self.cur().map(|d| d.sel_image.is_some() && d.edit_all).unwrap_or(false);
+        let has_shape = self.cur().map(|d| d.sel_shape.is_some()).unwrap_or(false);
+        let has_field = self.cur().map(|d| d.sel_field.is_some()).unwrap_or(false);
         let mut cmds = Vec::new();
         let n_docs = self.docs.len();
         let active = self.active;
@@ -2457,6 +2603,8 @@ impl App {
                     }
                     if i.consume_key(Modifiers::NONE, Key::Delete) {
                         cmds.push(match (sel_note, has_image) {
+                            _ if has_shape => Cmd::Draw(crate::draw::DrawCmd::Delete),
+                            _ if has_field => Cmd::Tool(crate::toolsui::ToolCmd::FieldDelete),
                             (Some((pg, ix)), _) => Cmd::NoteDelete(pg, ix),
                             (None, true) if image_edit => Cmd::ImageDelete,
                             _ if has_mark => Cmd::MarkDelete,
@@ -2474,7 +2622,8 @@ impl App {
                     }
                     for e in &i.events {
                         match e {
-                            egui::Event::Copy => cmds.push(if has_image { Cmd::ImageCopy } else { Cmd::CopyPages }),
+                            egui::Event::Copy => cmds.push(if has_shape { Cmd::Draw(crate::draw::DrawCmd::Copy) } else if has_image { Cmd::ImageCopy } else { Cmd::CopyPages }),
+                            egui::Event::Cut if has_shape => cmds.extend([Cmd::Draw(crate::draw::DrawCmd::Copy), Cmd::Draw(crate::draw::DrawCmd::Delete)]),
                             egui::Event::Cut => cmds.push(Cmd::CutPages),
                             egui::Event::Paste(_) => cmds.push(Cmd::PastePages),
                             _ => {}
@@ -2487,7 +2636,7 @@ impl App {
         for c in cmds {
             let has_sel = self
                 .cur()
-                .map(|d| d.sel_text.is_some() || d.sel_area.is_some() || d.sel_mark.is_some() || d.sel_note.is_some() || d.sel_image.is_some() || d.note_pop.is_some() || d.note_tool)
+                .map(|d| d.sel_text.is_some() || d.sel_area.is_some() || d.sel_mark.is_some() || d.sel_note.is_some() || d.sel_image.is_some() || d.note_pop.is_some() || d.note_tool || d.sel_shape.is_some() || d.sel_field.is_some() || d.draft.is_some() || d.draw_tool.is_some())
                 .unwrap_or(false);
             let has_text = self.cur().map(|d| d.sel_text.is_some()).unwrap_or(false);
             match c {
@@ -2503,8 +2652,20 @@ impl App {
                 Cmd::DeletePages if has_sel => {}
                 Cmd::Deselect => {
                     // Esc: primero quita la selección; si no hay, sale del modo activo
+                    let ink = self.cur().map(|d| matches!(&d.draft, Some(x) if x.kind == crate::draw::DrawTool::Shape(crate::shapes::Kind::Ink))).unwrap_or(false);
+                    if ink {
+                        self.flush_draw(ctx);
+                    }
                     if let Some(dv) = self.cur_mut() {
-                        if has_sel {
+                        if dv.draft.is_some() {
+                            // a medio dibujar: se descarta solo eso
+                            dv.draft = None;
+                        } else if dv.sel_shape.is_some() && dv.draw_tool.is_some() {
+                            // con la forma recién hecha, Esc suelta la herramienta y la deja seleccionada
+                            dv.draw_tool = None;
+                        } else if has_sel {
+                            dv.drop_draw();
+                            dv.sel_field = None;
                             dv.sel_text = None;
                             dv.sel_area = None;
                             dv.sel_mark = None;
@@ -3132,7 +3293,7 @@ impl App {
     }
 
     pub fn wants_screenshot(&self) -> bool {
-        self.want_shot
+        self.want_shot || self.script.as_ref().map(|s| s.shot.is_some()).unwrap_or(false)
     }
 
     /// La ventana pide la ruta donde guardar la captura de pruebas (una sola vez).
@@ -3315,6 +3476,7 @@ impl App {
             self.save_note(&ctx);
         }
         self.poll_ocr(&ctx);
+        self.poll_tools(&ctx);
         self.poll_update(&ctx);
         self.poll_convert(&ctx);
         self.dialogs(&ctx);

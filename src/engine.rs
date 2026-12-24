@@ -109,6 +109,10 @@ pub struct Doc {
     pub revision: u64,
     /// Dibujar los comentarios (notas, resaltados…) al ver el documento.
     pub show_annots: bool,
+    /// Contraseña con la que se cifrará al guardar.
+    pub protect: Option<crate::doctools::Protect>,
+    /// Etiqueta de cada página («iv», «A-3»…) cuando no coincide con su número.
+    pub labels: Vec<Option<String>>,
 }
 
 const UNDO_BYTES_LIMIT: usize = 512 * 1024 * 1024;
@@ -142,6 +146,8 @@ impl Doc {
             dirty: false,
             revision: 1,
             show_annots: true,
+            protect: None,
+            labels: Vec::new(),
         };
         d.refresh_pages();
         Ok(d)
@@ -172,7 +178,9 @@ impl Doc {
 
     fn refresh_pages(&mut self) {
         let mut v = Vec::new();
-        for page in self.pdf.pages().iter() {
+        self.labels.clear();
+        for (i, page) in self.pdf.pages().iter().enumerate() {
+            self.labels.push(page.label().filter(|l| !l.is_empty() && *l != (i + 1).to_string()).map(|l| l.to_string()));
             let rot = match page.rotation() {
                 Ok(PdfPageRenderRotation::Degrees90) => 1,
                 Ok(PdfPageRenderRotation::Degrees180) => 2,
@@ -270,6 +278,11 @@ impl Doc {
         Ok(out)
     }
 
+    /// Prueba una edición sobre una copia y la descarta: sirve para saber si haría algo.
+    pub fn try_out<T>(&self, f: impl FnOnce(&mut crate::pdfedit::Editor) -> Res<T>) -> Res<T> {
+        f(&mut crate::pdfedit::Editor::open(&self.bytes)?)
+    }
+
     /// Copia de una sola página como documento aparte (para editarla en vivo sin tocar el
     /// documento entero en cada pulsación).
     pub fn single_page(&self, index: usize) -> Res<Doc> {
@@ -294,6 +307,24 @@ impl Doc {
     pub fn notes(&self) -> Res<Vec<Vec<crate::notes::Note>>> {
         let ed = crate::pdfedit::Editor::open(&self.bytes)?;
         Ok(crate::notes::list_all(&ed))
+    }
+
+    /// Formas y dibujos de todas las páginas.
+    pub fn shapes(&self) -> Res<Vec<Vec<crate::shapes::Item>>> {
+        let ed = crate::pdfedit::Editor::open(&self.bytes)?;
+        Ok(self.pages.iter().enumerate().map(|(p, i)| crate::shapes::list(&ed, p, i)).collect())
+    }
+
+    /// Campos de formulario de todas las páginas.
+    pub fn fields(&self) -> Res<Vec<Vec<crate::forms::Field>>> {
+        let ed = crate::pdfedit::Editor::open(&self.bytes)?;
+        Ok(self.pages.iter().enumerate().map(|(p, i)| crate::forms::list(&ed, p, i)).collect())
+    }
+
+    /// Enlaces de todas las páginas.
+    pub fn links(&self) -> Res<Vec<Vec<crate::doctools::Link>>> {
+        let ed = crate::pdfedit::Editor::open(&self.bytes)?;
+        Ok(self.pages.iter().enumerate().map(|(p, i)| crate::doctools::links(&ed, p, i)).collect())
     }
 
     /// Píxeles originales de la imagen que ocupa (más o menos) la caja PDF `r` de la página,
@@ -493,7 +524,11 @@ impl Doc {
     }
 
     pub fn save_to(&mut self, path: &Path) -> Res<()> {
-        std::fs::write(path, &self.bytes).map_err(|e| e.to_string())?;
+        match &self.protect {
+            Some(p) => std::fs::write(path, crate::doctools::protect(&self.bytes, p)?),
+            None => std::fs::write(path, &self.bytes),
+        }
+        .map_err(|e| e.to_string())?;
         self.path = Some(path.to_path_buf());
         self.name = file_name(path);
         self.dirty = false;
@@ -1131,7 +1166,8 @@ pub fn count_pages(pdfium: &'static Pdfium, bytes: &[u8]) -> usize {
 
 // ---------- creación de PDFs ----------
 
-fn load_image(path: &Path) -> Res<image::DynamicImage> {
+/// Lee una imagen del disco, ya girada como indique su orientación y con su transparencia.
+pub fn open_image(path: &Path) -> Res<image::DynamicImage> {
     use image::ImageDecoder;
     let reader = image::ImageReader::open(path)
         .map_err(|e| e.to_string())?
@@ -1141,6 +1177,11 @@ fn load_image(path: &Path) -> Res<image::DynamicImage> {
     let orientation = dec.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = image::DynamicImage::from_decoder(dec).map_err(|e| e.to_string())?;
     img.apply_orientation(orientation);
+    Ok(img)
+}
+
+pub fn load_image(path: &Path) -> Res<image::DynamicImage> {
+    let img = open_image(path)?;
     // Fondo blanco para las imágenes con transparencia.
     if img.color().has_alpha() {
         let rgba = img.to_rgba8();

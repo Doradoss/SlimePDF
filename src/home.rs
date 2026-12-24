@@ -6,6 +6,7 @@ use crate::engine;
 use crate::i18n::{self, tr, Lang};
 use crate::icons as ic;
 use crate::theme::{self, tint};
+use crate::toolsui::ToolCmd;
 use crate::widgets::{self as w, menu_item, menu_sep};
 use egui::{pos2, vec2, Align, Align2, Color32, Layout, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::path::{Path, PathBuf};
@@ -481,6 +482,8 @@ struct Group {
 fn groups() -> Vec<Group> {
     let t = |icon, tint, name, desc, cmd| Tool { icon, tint, name, desc, cmd };
     let soon = |es: &'static str, en: &'static str| Cmd::Soon(es, en);
+    // abre un PDF y pasa directamente a la herramienta
+    let open = |c: ToolCmd| Cmd::OpenThen(Box::new(Cmd::Tool(c)));
     let pdf_to = Color32::from_rgb(0x4a, 0x8f, 0xe3);
     let to_pdf = Color32::from_rgb(0xd9, 0x5f, 0x8f);
     vec![
@@ -493,10 +496,10 @@ fn groups() -> Vec<Group> {
                 "",
                 vec![
                     t(ic::ARROWS_MERGE, tint::CORAL, tr("Unir PDF", "Merge PDF"), tr("Junta varios PDF e imágenes en uno, en el orden que quieras.", "Join several PDFs and images into one, in any order."), Cmd::MergeStart),
-                    t(ic::ARROWS_SPLIT, tint::CORAL, tr("Dividir PDF", "Split PDF"), tr("Saca unas páginas o separa cada página en su propio PDF.", "Extract some pages or put each page in its own PDF."), soon("Dividir PDF", "Split PDF")),
+                    t(ic::ARROWS_SPLIT, tint::CORAL, tr("Dividir PDF", "Split PDF"), tr("Saca unas páginas o separa cada página en su propio PDF.", "Extract some pages or put each page in its own PDF."), open(ToolCmd::Split)),
                     t(ic::SORT_ASCENDING, tint::AMBER, tr("Ordenar páginas", "Reorder pages"), tr("Mueve, añade o elimina páginas arrastrando las miniaturas.", "Move, add or delete pages by dragging thumbnails."), Cmd::OpenFor(RibbonTab::Organize)),
                     t(ic::ARROW_CLOCKWISE, tint::VIOLET, tr("Rotar PDF", "Rotate PDF"), tr("Gira una página, varias o el documento entero.", "Rotate one page, several or the whole document."), Cmd::OpenFor(RibbonTab::Organize)),
-                    t(ic::LIST_NUMBERS, tint::TEAL, tr("Números de página", "Page numbers"), tr("Numera las páginas eligiendo posición, formato y letra.", "Number pages choosing position, format and font."), soon("Números de página", "Page numbers")),
+                    t(ic::LIST_NUMBERS, tint::TEAL, tr("Números de página", "Page numbers"), tr("Numera las páginas eligiendo posición, formato y letra.", "Number pages choosing position, format and font."), open(ToolCmd::Numbers(false))),
                     t(ic::CROP, tint::BLUE, tr("Recortar PDF", "Crop PDF"), tr("Quita márgenes de todas las páginas o de unas concretas.", "Trim margins from all pages or just some."), Cmd::OpenFor(RibbonTab::Organize)),
                 ],
             )],
@@ -539,7 +542,7 @@ fn groups() -> Vec<Group> {
             sections: vec![(
                 "",
                 vec![
-                    t(ic::ARROWS_IN, tint::GREEN, tr("Comprimir PDF", "Compress PDF"), tr("Que pese menos manteniendo la mejor calidad posible.", "Make it smaller while keeping the best possible quality."), soon("Comprimir PDF", "Compress PDF")),
+                    t(ic::ARROWS_IN, tint::GREEN, tr("Comprimir PDF", "Compress PDF"), tr("Que pese menos manteniendo la mejor calidad posible.", "Make it smaller while keeping the best possible quality."), open(ToolCmd::Compress)),
                     t(ic::SCAN, tint::TEAL, tr("OCR PDF", "OCR PDF"), tr("Convierte escaneos en PDF con texto que se puede buscar y copiar.", "Turn scans into PDFs with searchable, copyable text."), Cmd::OpenFor(RibbonTab::Tools)),
                     t(ic::BANDAIDS, tint::AMBER, tr("Reparar PDF", "Repair PDF"), tr("Recupera lo que se pueda de un PDF dañado.", "Recover what can be saved from a damaged PDF."), soon("Reparar PDF", "Repair PDF")),
                 ],
@@ -554,8 +557,8 @@ fn groups() -> Vec<Group> {
                 "",
                 vec![
                     t(ic::PENCIL_SIMPLE_LINE, tint::ROSE, tr("Editar PDF", "Edit PDF"), tr("Cambia texto, añade imágenes, formas o notas.", "Change text, add images, shapes or notes."), Cmd::OpenFor(RibbonTab::Edit)),
-                    t(ic::SIGNATURE, tint::BLUE, tr("Firmar PDF", "Sign PDF"), tr("Firma tú o prepara el documento para que firmen otros.", "Sign it yourself or prepare it for others to sign."), soon("Firmar PDF", "Sign PDF")),
-                    t(ic::STAMP, tint::VIOLET, tr("Marca de agua", "Watermark"), tr("Texto o imagen encima del PDF, con posición y transparencia.", "Text or image over the PDF, with position and transparency."), soon("Marca de agua", "Watermark")),
+                    t(ic::SIGNATURE, tint::BLUE, tr("Firmar PDF", "Sign PDF"), tr("Firma tú o prepara el documento para que firmen otros.", "Sign it yourself or prepare it for others to sign."), open(ToolCmd::Sign)),
+                    t(ic::STAMP, tint::VIOLET, tr("Marca de agua", "Watermark"), tr("Texto o imagen encima del PDF, con posición y transparencia.", "Text or image over the PDF, with position and transparency."), open(ToolCmd::Decor(crate::pagedecor::DecorKind::Watermark))),
                     t(ic::TEXTBOX, tint::AMBER, tr("Formularios", "Forms"), tr("Rellena formularios o añade campos, casillas y listas.", "Fill in forms or add fields, checkboxes and lists."), Cmd::OpenFor(RibbonTab::Form)),
                     t(ic::GIT_DIFF, tint::TEAL, tr("Comparar PDF", "Compare PDF"), tr("Dos versiones lado a lado con las diferencias marcadas.", "Two versions side by side with the differences marked."), soon("Comparar PDF", "Compare PDF")),
                 ],
@@ -569,9 +572,9 @@ fn groups() -> Vec<Group> {
             sections: vec![(
                 "",
                 vec![
-                    t(ic::LOCK, tint::VIOLET, tr("Proteger PDF", "Protect PDF"), tr("Ponle contraseña para que nadie más lo abra.", "Add a password so no one else can open it."), soon("Proteger PDF", "Protect PDF")),
-                    t(ic::LOCK_OPEN, tint::BLUE, tr("Desbloquear PDF", "Unlock PDF"), tr("Quita la contraseña de un PDF que puedes abrir.", "Remove the password from a PDF you can open."), soon("Desbloquear PDF", "Unlock PDF")),
-                    t(ic::EYE_SLASH, tint::CORAL, tr("Censurar PDF", "Redact PDF"), tr("Borra de verdad texto y gráficos sensibles.", "Permanently remove sensitive text and graphics."), soon("Censurar PDF", "Redact PDF")),
+                    t(ic::LOCK, tint::VIOLET, tr("Proteger PDF", "Protect PDF"), tr("Ponle contraseña para que nadie más lo abra.", "Add a password so no one else can open it."), open(ToolCmd::Protect)),
+                    t(ic::LOCK_OPEN, tint::BLUE, tr("Desbloquear PDF", "Unlock PDF"), tr("Quita la contraseña de un PDF que puedes abrir.", "Remove the password from a PDF you can open."), open(ToolCmd::Unlock)),
+                    t(ic::EYE_SLASH, tint::CORAL, tr("Censurar PDF", "Redact PDF"), tr("Borra de verdad texto y gráficos sensibles.", "Permanently remove sensitive text and graphics."), Cmd::OpenThen(Box::new(Cmd::Draw(crate::draw::DrawCmd::Tool(crate::draw::DrawTool::Redact))))),
                 ],
             )],
         },

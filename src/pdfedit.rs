@@ -667,7 +667,13 @@ pub struct Run {
     pub ok: bool,
     /// Operadores que fijaron el color de relleno vigente (vacío = negro por defecto).
     fill: Vec<Operation>,
+    /// Párrafo marcado por nosotros (`TAG`) al que pertenece; 0 = sin marca.
+    tag: u32,
 }
+
+/// Marca de contenido que rodea el texto de un párrafo al que se le cambió el formato. Con
+/// tamaños mezclados o muy pequeños ya no se podría reconocer solo por las distancias.
+const TAG: &str = "SlimeBlock";
 
 impl Run {
     fn item_adv(&self, it: &Item) -> f64 {
@@ -814,11 +820,13 @@ struct Interp<'a> {
     stack: Vec<State>,
     fonts: &'a HashMap<String, FontInfo>,
     path: Vec<(f64, f64)>,
+    /// Marcas de contenido abiertas: el párrafo marcado vigente en cada nivel.
+    marks: Vec<u32>,
 }
 
 impl<'a> Interp<'a> {
     fn new(fonts: &'a HashMap<String, FontInfo>) -> Self {
-        Interp { st: State::new(), stack: Vec::new(), fonts, path: Vec::new() }
+        Interp { st: State::new(), stack: Vec::new(), fonts, path: Vec::new(), marks: Vec::new() }
     }
 
     fn make_run(&self, idx: usize, kind: Show, items: Vec<Item>, hex: bool) -> Run {
@@ -840,6 +848,7 @@ impl<'a> Interp<'a> {
             two_byte: font.map(|f| f.two_byte).unwrap_or(false),
             ok: font.map(|f| f.ok).unwrap_or(false) && self.st.size != 0.0,
             fill: self.st.fill.clone(),
+            tag: self.marks.last().copied().unwrap_or(0),
         }
     }
 
@@ -854,6 +863,18 @@ impl<'a> Interp<'a> {
         let n = |i: usize| op.operands.get(i).and_then(num).unwrap_or(0.0);
         let font = self.fonts.get(&self.st.font);
         match op.operator.as_str() {
+            "BMC" => self.marks.push(self.marks.last().copied().unwrap_or(0)),
+            "BDC" => {
+                let ours = matches!(op.operands.first(), Some(Object::Name(t)) if t.as_slice() == TAG.as_bytes());
+                let id = match op.operands.get(1) {
+                    Some(Object::Dictionary(d)) if ours => d.get(b"N").ok().and_then(num).unwrap_or(0.0) as u32,
+                    _ => self.marks.last().copied().unwrap_or(0),
+                };
+                self.marks.push(id);
+            }
+            "EMC" => {
+                self.marks.pop();
+            }
             "q" => self.stack.push(self.st.clone()),
             "Q" => {
                 if let Some(s) = self.stack.pop() {
@@ -1013,6 +1034,7 @@ pub struct Line {
     pub spans: Vec<(f64, f64)>,
     /// Párrafo al que pertenece (índice en `PageModel::blocks`).
     pub block: usize,
+    tag: u32,
 }
 
 impl Line {
@@ -1106,8 +1128,16 @@ fn build_blocks(lines: &mut [Line]) -> Vec<Block> {
     for li in order {
         let l = &lines[li];
         let mut found = None;
-        for (bi, b) in blocks.iter().enumerate().rev().take(12) {
+        let reach = if l.tag != 0 { usize::MAX } else { 12 };
+        for (bi, b) in blocks.iter().enumerate().rev().take(reach) {
             let p = &lines[*b.lines.last().unwrap()];
+            if p.tag != l.tag {
+                continue;
+            }
+            if l.tag != 0 {
+                found = Some((bi, p.base - l.base));
+                break;
+            }
             let sz = p.size.max(l.size);
             let gap = p.base - l.base;
             let same_dir = (p.dir.0 - l.dir.0).abs() < 0.02 && (p.dir.1 - l.dir.1).abs() < 0.02;
@@ -1145,6 +1175,7 @@ fn build_lines(runs: &[Run]) -> Vec<Line> {
         lo: f64,
         hi: f64,
         size: f64,
+        tag: u32,
     }
     let mut tmp: Vec<Tmp> = Vec::new();
     for (ri, r) in runs.iter().enumerate() {
@@ -1166,11 +1197,11 @@ fn build_lines(runs: &[Run]) -> Vec<Line> {
         let end = along + r.advance() * sc;
         let _ = perp;
         let found = tmp.iter_mut().find(|t| {
-            (t.dir.0 - dir.0).abs() < 0.02
+            t.tag == r.tag
+                && (t.dir.0 - dir.0).abs() < 0.02
                 && (t.dir.1 - dir.1).abs() < 0.02
                 && (t.perp - perp_base).abs() < 0.45 * t.size.max(size)
-                && along < t.hi + COLUMN_KERN / 1000.0 * t.size.max(size)
-                && end > t.lo - COLUMN_KERN / 1000.0 * t.size.max(size)
+                && (r.tag != 0 || (along < t.hi + COLUMN_KERN / 1000.0 * t.size.max(size) && end > t.lo - COLUMN_KERN / 1000.0 * t.size.max(size)))
         });
         match found {
             Some(t) => {
@@ -1182,7 +1213,7 @@ fn build_lines(runs: &[Run]) -> Vec<Line> {
                     t.perp = perp_base;
                 }
             }
-            None => tmp.push(Tmp { idx: vec![ri], dir, perp: perp_base, lo: along, hi: end, size }),
+            None => tmp.push(Tmp { idx: vec![ri], dir, perp: perp_base, lo: along, hi: end, size, tag: r.tag }),
         }
     }
     let mut lines = Vec::new();
@@ -1223,7 +1254,7 @@ fn build_lines(runs: &[Run]) -> Vec<Line> {
             let b = r.bbox();
             bbox = [bbox[0].min(b[0]), bbox[1].min(b[1]), bbox[2].max(b[2]), bbox[3].max(b[3])];
         }
-        lines.push(Line { runs: idx, bbox, text, map, size: t.size, dir: t.dir, base: t.perp, spans, block: 0 });
+        lines.push(Line { runs: idx, bbox, text, map, size: t.size, dir: t.dir, base: t.perp, spans, block: 0, tag: t.tag });
     }
     lines
 }
@@ -1289,6 +1320,20 @@ pub struct OcrLine {
     pub cover: [f64; 4],
     pub bg: [f64; 3],
     pub fg: [f64; 3],
+}
+
+/// Línea que se escribe con su propia fuente, tamaño y color (OCR a texto editable).
+pub struct StyledLine {
+    /// Dirección del texto (vector unitario, en la página).
+    pub dir: (f64, f64),
+    pub size: f64,
+    /// Estirado horizontal (1 = normal).
+    pub stretch: f64,
+    pub fg: [f64; 3],
+    /// Tramos: fuente y palabras con el comienzo de su línea base.
+    pub runs: Vec<(FontSpec, Vec<(String, (f64, f64))>)>,
+    /// Subrayados: las cuatro esquinas de cada uno.
+    pub rules: Vec<[(f64, f64); 4]>,
 }
 
 /// Formato elegido por el usuario para el texto que escribe. Lo que queda en `None` se
@@ -1594,6 +1639,27 @@ impl Editor {
         self.edit_line_impl(page, line_idx, old, new, None, style, std)
     }
 
+    /// Marca el párrafo de una línea para que siga siendo uno solo aunque cambien sus tamaños.
+    pub fn tag_block(&mut self, page: usize, line_idx: usize, std: StdWidths) -> Res<()> {
+        let model = self.model(page, std)?;
+        let line = model.lines.get(line_idx).ok_or("line")?;
+        if line.tag != 0 {
+            return Ok(());
+        }
+        let id = model.runs.iter().map(|r| r.tag).max().unwrap_or(0) + 1;
+        let block = model.blocks.get(line.block).ok_or("block")?;
+        let mine: std::collections::HashSet<usize> = block.lines.iter().flat_map(|l| &model.lines[*l].runs).map(|r| model.runs[*r].op).collect();
+        let mut ops = Vec::with_capacity(model.ops.len() + mine.len() * 2);
+        for (i, op) in model.ops.iter().enumerate() {
+            if mine.contains(&i) {
+                ops.extend([tag_op(id), op.clone(), Operation::new("EMC", vec![])]);
+            } else {
+                ops.push(op.clone());
+            }
+        }
+        self.write(page, ops)
+    }
+
     /// Cambia el formato de los caracteres `from..to` de una línea sin cambiar su texto.
     pub fn restyle_line(&mut self, page: usize, line_idx: usize, from: usize, to: usize, style: &TextStyle, std: StdWidths) -> Res<Report> {
         let model = self.model(page, std)?;
@@ -1776,6 +1842,13 @@ impl Editor {
             }
             // con una fuente elegida por el usuario, el texto nuevo va siempre con ella
             let st = if ins.is_empty() { None } else { style.filter(|s| !s.plain()) };
+            // subíndices y superíndices: conservan su proporción con el resto de la línea
+            let own_size = (run.size * run.scale()).abs();
+            let scaled: Option<TextStyle> = match st.and_then(|s| s.size) {
+                Some(new) if restyle && own_size < 0.86 * line.size => st.map(|s| TextStyle { size: Some(new * own_size / line.size), ..s.clone() }),
+                _ => None,
+            };
+            let st = scaled.as_ref().or(st);
             if st.map(|s| s.font.is_some()).unwrap_or(false) {
                 enc = None;
             }
@@ -1845,6 +1918,29 @@ impl Editor {
             replace.insert(run.op, new_ops);
         }
 
+        // al cambiar el tamaño, los huecos entre tramos y la altura de los que van subidos o
+        // bajados cambian en la misma proporción (si no, la línea se rompería en palabras sueltas)
+        let mut raise: HashMap<usize, f64> = HashMap::new();
+        if let Some(new) = style.and_then(|s| s.size).filter(|_| restyle && line.size > 0.01) {
+            let k = new / line.size - 1.0;
+            let along = |r: &Run| { let o = r.origin(); o.0 * line.dir.0 + o.1 * line.dir.1 };
+            for (li, &ri) in line.runs.iter().enumerate() {
+                if !rm.contains_key(&li) {
+                    continue;
+                }
+                let r = &model.runs[ri];
+                let o = apply(&r.m, 0.0, 0.0);
+                let off = -o.0 * line.dir.1 + o.1 * line.dir.0 - line.base;
+                if off.abs() > 0.01 {
+                    raise.insert(li, off * k);
+                }
+                if let Some(&next) = line.runs.get(li + 1).filter(|_| rm.contains_key(&(li + 1))) {
+                    let gap = along(&model.runs[next]) - along(r) - r.advance() * r.scale();
+                    deltas.push((li, (gap * k * line.dir.0, gap * k * line.dir.1)));
+                }
+            }
+        }
+
         // los huecos entre tramos que caen dentro de lo borrado también desaparecen
         if !restyle {
             for &i in &removed {
@@ -1869,6 +1965,10 @@ impl Editor {
                         o.0 += v.0;
                         o.1 += v.1;
                     }
+                }
+                if let Some(h) = raise.get(&li) {
+                    o.0 -= line.dir.1 * h;
+                    o.1 += line.dir.0 * h;
                 }
             }
             desired.insert(r.op, o);
@@ -1916,8 +2016,10 @@ impl Editor {
         // comprobación: se vuelve a interpretar y la línea debe decir exactamente lo pedido
         let pid = self.page_id(page)?;
         let check = self.model_from(pid, ops.clone(), fonts);
-        let want = norm(&new_clean);
-        if !check.lines.iter().any(|l| norm(&l.text) == want) {
+        // al cambiar solo el formato, un hueco puede pasar a contar (o no) como espacio
+        let same = |t: &str| if restyle { t.chars().filter(|c| !c.is_whitespace()).collect() } else { norm(t) };
+        let want = same(&new_clean);
+        if !check.lines.iter().any(|l| same(&l.text) == want) {
             return Err("verify".into());
         }
         self.write(page, ops)?;
@@ -2268,6 +2370,10 @@ impl Editor {
         self.fill_mid(page, &mut mid, run, font, text, enc, st, std, &mut extra, &mut report)?;
         fonts.extend(extra);
         let mut new_ops: Vec<Operation> = styled_ops(&mid, run, st.and_then(|s| s.color));
+        if run.tag != 0 {
+            new_ops.insert(0, tag_op(run.tag));
+            new_ops.push(Operation::new("EMC", vec![]));
+        }
         let decor = st.filter(|s| s.underline || s.strike).map(|s| {
             let mut m = run.m;
             m[4] = origin.0;
@@ -2562,6 +2668,145 @@ impl Editor {
         Ok(count)
     }
 
+    /// Anchura en píxeles de la imagen más ancha de la página.
+    pub fn image_width(&self, page: usize) -> Option<i64> {
+        let pid = self.page_id(page).ok()?;
+        let (inline, ids) = self.doc.get_page_resources(pid).ok()?;
+        let mut best = None;
+        for d in inline.into_iter().chain(ids.iter().filter_map(|i| self.doc.get_dictionary(*i).ok())) {
+            let Some(x) = d.get(b"XObject").ok().and_then(|o| dict_of(&self.doc, o)) else { continue };
+            for (_, v) in x.iter() {
+                if let Object::Stream(s) = resolve(&self.doc, v) {
+                    if s.dict.get(b"Subtype").ok().and_then(|o| o.as_name().ok()) == Some(b"Image") {
+                        best = best.max(s.dict.get(b"Width").ok().map(|o| resolve(&self.doc, o)).and_then(num).map(|v| v as i64));
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Escribe líneas de texto con su estilo encima del contenido, cubriendo antes las zonas
+    /// `cover` con su color. Con `only` se quita todo lo que hubiera en la página.
+    pub fn add_styled(&mut self, page: usize, lines: &[StyledLine], cover: &[([f64; 4], [f64; 3])], only: bool, std: StdWidths) -> Res<usize> {
+        let pid = self.page_id(page)?;
+        let data = self.doc.get_page_content(pid);
+        let content = Content::decode(&data).map_err(|e| e.to_string())?;
+        let mut ops: Vec<Operation> = Vec::new();
+        if !only {
+            ops.push(Operation::new("q", vec![]));
+            ops.extend(content.operations);
+            ops.push(Operation::new("Q", vec![]));
+        }
+        ops.push(Operation::new("q", vec![]));
+        for (r, c) in cover {
+            ops.push(Operation::new("rg", c.iter().map(|v| real(*v)).collect()));
+            ops.push(Operation::new("re", vec![real(r[0]), real(r[1]), real(r[2] - r[0]), real(r[3] - r[1])]));
+            ops.push(Operation::new("f", vec![]));
+        }
+        let mut count = 0;
+        for l in lines {
+            let (d, unit) = (l.dir, l.size * l.stretch / 1000.0);
+            let color = Operation::new("rg", l.fg.iter().map(|v| real(*v)).collect());
+            // palabras de la línea: (tramo, códigos, comienzo medido, anchura con esta fuente)
+            let mut words: Vec<(usize, Vec<u8>, (f64, f64), f64)> = Vec::new();
+            let mut fonts: Vec<(String, f64)> = Vec::new();
+            for (ri, (spec, list)) in l.runs.iter().enumerate() {
+                let w = spec.widths(std).ok_or("stdfont")?;
+                fonts.push((self.add_font(page, spec)?, w[32] as f64 * unit));
+                for (t, at) in list {
+                    let b: Vec<u8> = t.chars().filter_map(winansi_byte).collect();
+                    if !b.is_empty() {
+                        let wide = b.iter().map(|c| w[*c as usize] as f64).sum::<f64>() * unit;
+                        words.push((ri, b, *at, wide));
+                    }
+                }
+            }
+            let Some(first) = words.first().map(|w| w.2) else { continue };
+            let along = |p: (f64, f64)| (p.0 - first.0) * d.0 + (p.1 - first.1) * d.1;
+            let mut at: Vec<f64> = words.iter().map(|w| along(w.2)).collect();
+            // El original reparte el espacio por igual: si cuadra con lo medido, se usa eso y no
+            // la posición de cada palabra, que baila algún píxel. Los huecos grandes (columnas,
+            // tabulados) separan grupos.
+            let mut s = 0;
+            while s < words.len() {
+                let mut e = s;
+                while e + 1 < words.len() && at[e + 1] - at[e] - words[e].3 < 1.6 * l.size {
+                    e += 1;
+                }
+                if e > s {
+                    let gap = (at[e] - at[s] - words[s..e].iter().map(|w| w.3).sum::<f64>()) / (e - s) as f64;
+                    let mut x = at[s];
+                    let mut even = Vec::new();
+                    for w in &words[s..=e] {
+                        even.push(x);
+                        x += w.3 + gap;
+                    }
+                    if gap > 0.12 * l.size && even.iter().zip(&at[s..=e]).all(|(a, b)| (a - b).abs() < 0.3 * l.size) {
+                        at[s..=e].copy_from_slice(&even);
+                    }
+                }
+                // dos palabras nunca se pisan ni se pegan
+                for k in s..e {
+                    at[k + 1] = at[k + 1].max(at[k] + words[k].3 + 0.18 * l.size);
+                }
+                s = e + 1;
+            }
+            ops.push(Operation::new("BT", vec![]));
+            ops.push(color.clone());
+            if (l.stretch - 1.0).abs() > 1e-3 {
+                ops.push(Operation::new("Tz", vec![real(l.stretch * 100.0)]));
+            } else {
+                ops.push(Operation::new("Tz", vec![real(100.0)]));
+            }
+            let mut i = 0;
+            while i < words.len() {
+                let ri = words[i].0;
+                let mut arr: Vec<Object> = Vec::new();
+                let start = at[i];
+                let mut x = start;
+                let mut buf: Vec<u8> = Vec::new();
+                loop {
+                    let w = &words[i];
+                    buf.extend(&w.1);
+                    x += w.3;
+                    count += 1;
+                    i += 1;
+                    let Some(next) = words.get(i) else { break };
+                    let gap = at[i] - x;
+                    // el espacio va con la palabra aunque cambie la letra: así se copia bien
+                    buf.push(b' ');
+                    x += fonts[ri].1;
+                    if next.0 != ri || gap > 1.6 * l.size {
+                        break;
+                    }
+                    let fix = at[i] - x;
+                    if fix.abs() > 0.004 * l.size {
+                        arr.push(Object::String(std::mem::take(&mut buf), StringFormat::Literal));
+                        arr.push(real(-fix / unit));
+                        x += fix;
+                    }
+                }
+                arr.push(Object::String(buf, StringFormat::Literal));
+                ops.push(Operation::new("Tf", vec![Object::Name(fonts[ri].0.as_bytes().to_vec()), real(l.size)]));
+                ops.push(Operation::new("Tm", vec![real(d.0), real(d.1), real(-d.1), real(d.0), real(first.0 + d.0 * start), real(first.1 + d.1 * start)]));
+                ops.push(Operation::new("TJ", vec![Object::Array(arr)]));
+            }
+            ops.push(Operation::new("ET", vec![]));
+            for q in &l.rules {
+                ops.push(color.clone());
+                for (k, p) in q.iter().enumerate() {
+                    ops.push(Operation::new(if k == 0 { "m" } else { "l" }, vec![real(p.0), real(p.1)]));
+                }
+                ops.push(Operation::new("h", vec![]));
+                ops.push(Operation::new("f", vec![]));
+            }
+        }
+        ops.push(Operation::new("Q", vec![]));
+        self.write(page, ops)?;
+        Ok(count)
+    }
+
     // ------------------------------------------------------------ líneas enteras
 
     /// Desplaza cada línea indicada con su propio vector (alinear, cambiar el interlineado,
@@ -2687,7 +2932,7 @@ impl Editor {
     }
 }
 
-fn winansi_byte(ch: char) -> Option<u8> {
+pub fn winansi_byte(ch: char) -> Option<u8> {
     (32u16..256).map(|c| c as u8).find(|c| winansi(*c) == Some(ch))
 }
 
@@ -2763,6 +3008,12 @@ fn split_columns(ops: Vec<Operation>, fonts: &HashMap<String, FontInfo>) -> Vec<
     fix_positions(out, targets, fonts).unwrap_or(ops)
 }
 
+fn tag_op(id: u32) -> Operation {
+    let mut d = Dictionary::new();
+    d.set("N", Object::Integer(id as i64));
+    Operation::new("BDC", vec![Object::Name(TAG.as_bytes().to_vec()), Object::Dictionary(d)])
+}
+
 /// Operadores que pintan el tramo con sus elementos actuales.
 fn show_ops(run: &Run, original: &Operation) -> Vec<Operation> {
     let mut arr: Vec<Object> = Vec::new();
@@ -2811,7 +3062,7 @@ fn fix_positions(mut ops: Vec<Operation>, mut targets: Vec<Option<(f64, f64)>>, 
     let no_images = |_: &[u8]| false;
     let mut it = Interp::new(fonts);
     // último operador de posición desde el último texto: (índice, estado anterior)
-    let mut last_pos: Option<(usize, State, Vec<State>)> = None;
+    let mut last_pos: Option<(usize, State, Vec<State>, Vec<u32>)> = None;
     let mut i = 0;
     let mut guard = 0;
     while i < ops.len() {
@@ -2822,7 +3073,7 @@ fn fix_positions(mut ops: Vec<Operation>, mut targets: Vec<Option<(f64, f64)>>, 
                 if let Some(want) = targets.get(i).copied().flatten() {
                     if matches!(name.as_str(), "'" | "\"") {
                         // estos operadores cambian de línea por sí mismos: no se pueden recolocar
-                        let mut probe = Interp { st: it.st.clone(), stack: Vec::new(), fonts, path: Vec::new() };
+                        let mut probe = Interp { st: it.st.clone(), stack: Vec::new(), fonts, path: Vec::new(), marks: Vec::new() };
                         if let (Some(r), _) = probe.step(i, &ops[i], &no_images) {
                             let o = apply(&r.m, 0.0, 0.0);
                             if (o.0 - want.0).abs() > 0.05 || (o.1 - want.1).abs() > 0.05 {
@@ -2838,7 +3089,7 @@ fn fix_positions(mut ops: Vec<Operation>, mut targets: Vec<Option<(f64, f64)>>, 
                                 return Err("loop".into());
                             }
                             let mut fixed = false;
-                            if let Some((j, st, stack)) = last_pos.clone() {
+                            if let Some((j, st, stack, marks)) = last_pos.clone() {
                                 let opn = ops[j].operator.clone();
                                 if opn == "Td" || opn == "TD" {
                                     let lin = mul(&st.tlm, &st.ctm);
@@ -2863,6 +3114,7 @@ fn fix_positions(mut ops: Vec<Operation>, mut targets: Vec<Option<(f64, f64)>>, 
                                     // se repite desde el operador de posición corregido
                                     it.st = st;
                                     it.stack = stack;
+                                    it.marks = marks;
                                     for k in j..i {
                                         it.step(k, &ops[k], &no_images);
                                     }
@@ -2886,7 +3138,7 @@ fn fix_positions(mut ops: Vec<Operation>, mut targets: Vec<Option<(f64, f64)>>, 
             last_pos = None;
         } else {
             match name.as_str() {
-                "Td" | "TD" | "Tm" => last_pos = Some((i, it.st.clone(), it.stack.clone())),
+                "Td" | "TD" | "Tm" => last_pos = Some((i, it.st.clone(), it.stack.clone(), it.marks.clone())),
                 "T*" | "BT" | "ET" | "q" | "Q" | "cm" => last_pos = None,
                 _ => {}
             }

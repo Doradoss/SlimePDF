@@ -26,6 +26,20 @@ pub fn image_fast(painter: &egui::Painter, tex: &egui::TextureHandle, rect: Rect
     painter.add(egui::Shape::mesh(mesh));
 }
 
+thread_local! {
+    /// Rótulo y sitio de cada botón del último fotograma, para que los guiones de prueba pulsen
+    /// los botones de verdad. `None` fuera de las pruebas.
+    pub static SEEN: std::cell::RefCell<Option<Vec<(String, Rect)>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn seen(label: &str, rect: Rect) {
+    SEEN.with_borrow_mut(|s| {
+        if let Some(v) = s {
+            v.push((label.to_string(), rect));
+        }
+    });
+}
+
 pub fn text_width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
     ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE).size().x
 }
@@ -85,6 +99,7 @@ pub fn tool_btn_width(ui: &Ui, label: &str, caret: bool) -> f32 {
 pub fn tool_btn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, caret: bool, selected: bool) -> Response {
     let w = tool_btn_width(ui, label, caret);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
+    seen(label, rect);
     if ui.is_rect_visible(rect) {
         let bg = if selected {
             p.accent_soft
@@ -123,6 +138,8 @@ pub fn split_btn(ui: &mut Ui, p: &Palette, icon: &str, label: &str, selected: bo
     let (rect, _) = ui.allocate_exact_size(vec2(main_w + 20.0, 34.0), Sense::hover());
     let main_rect = Rect::from_min_size(rect.min, vec2(main_w, 34.0));
     let caret_rect = Rect::from_min_max(pos2(rect.min.x + main_w, rect.min.y), rect.max);
+    seen(label, main_rect);
+    seen(&format!("{label} ▾"), caret_rect);
     let main = ui.interact(main_rect, ui.scope_id().with(("split_main", label)), Sense::click());
     let caret = ui.interact(caret_rect, ui.scope_id().with(("split_caret", label)), Sense::click());
     if ui.is_rect_visible(rect) {
@@ -153,6 +170,7 @@ pub fn ribbon_tab_width(ui: &Ui, label: &str) -> f32 {
 pub fn ribbon_tab(ui: &mut Ui, p: &Palette, label: &str, selected: bool) -> Response {
     let w = ribbon_tab_width(ui, label);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+    seen(label, rect);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if resp.hovered() && !selected {
@@ -283,6 +301,9 @@ pub fn menu_item(ui: &mut Ui, p: &Palette, icon: &str, label: &str, shortcut: &s
     ui.spacing_mut().item_spacing.y = 1.0;
     let w = (38.0 + lw + sw + 14.0).max(ui.min_rect().width()).max(200.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), if enabled { Sense::click() } else { Sense::hover() });
+    if enabled {
+        seen(label, rect);
+    }
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if enabled && resp.hovered() {
@@ -304,6 +325,9 @@ pub fn submenu_item(ui: &mut Ui, p: &Palette, icon: &str, label: &str, enabled: 
     let lw = text_width(ui, label, theme::reg(13.5));
     let w = (38.0 + lw + 40.0).max(ui.min_rect().width()).max(200.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), if enabled { Sense::click() } else { Sense::hover() });
+    if enabled {
+        seen(label, rect);
+    }
     let open = egui::Popup::is_id_open(ui.ctx(), egui::containers::menu::SubMenu::id_from_widget_id(resp.id));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -341,6 +365,7 @@ pub fn menu_sep(ui: &mut Ui, p: &Palette) {
 pub fn dialog_btn(ui: &mut Ui, p: &Palette, label: &str, primary: bool) -> Response {
     let w = (text_width(ui, label, theme::semi(13.5)) + 32.0).max(92.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
+    seen(label, rect);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let (bg, fg) = if primary {

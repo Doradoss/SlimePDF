@@ -1,10 +1,11 @@
 //! Área central: páginas del PDF en vista continua, con zoom, selección y edición.
 
-use crate::app::{App, Cmd, DocView, Drag, EditBox, Fit, Patch, Tex, TextSel, Tool, MAX_ZOOM};
+use crate::app::{PageMode, App, Cmd, DocView, Drag, EditBox, Fit, Patch, Tex, TextSel, Tool, MAX_ZOOM};
 use crate::engine::{CharBox, Markup};
 use crate::i18n::tr;
 use crate::icons as ic;
 use crate::theme::{self, Palette};
+use crate::toolsui::ToolCmd;
 use crate::widgets::{self as w, menu_item, menu_sep};
 use egui::{pos2, vec2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
@@ -80,7 +81,19 @@ fn page_context_menu(ui: &mut egui::Ui, p: &Palette, cmds: &mut Vec<Cmd>, dv: &D
             ui.close();
         }
     };
-    if dv.sel_text.is_some() {
+    if dv.sel_shape.is_some() {
+        use crate::draw::DrawCmd;
+        item(ui, ic::CHAT_TEXT, tr("Comentario", "Comment"), "", true, Cmd::Draw(DrawCmd::Comment));
+        item(ui, ic::COPY, tr("Copiar", "Copy"), "Ctrl+C", true, Cmd::Draw(DrawCmd::Copy));
+        item(ui, ic::COPY_SIMPLE, tr("Duplicar", "Duplicate"), "", true, Cmd::Draw(DrawCmd::Duplicate));
+        item(ui, ic::SLIDERS_HORIZONTAL, tr("Propiedades", "Properties"), "", !dv.show_props, Cmd::ToggleProps);
+        menu_sep(ui, p);
+        item(ui, ic::TRASH, tr("Eliminar", "Delete"), "", true, Cmd::Draw(DrawCmd::Delete));
+    } else if let Some((pg, l)) = dv.ctx_link.clone() {
+        item(ui, ic::ARROW_SQUARE_OUT, tr("Abrir el enlace", "Open link"), "", true, Cmd::Tool(ToolCmd::LinkOpen(l.target.clone())));
+        item(ui, ic::PENCIL_SIMPLE, tr("Cambiar el enlace", "Edit link"), "", true, Cmd::Tool(ToolCmd::LinkEdit(pg, l.index)));
+        item(ui, ic::TRASH, tr("Eliminar el enlace", "Delete link"), "", true, Cmd::NoteDelete(pg, l.index));
+    } else if dv.sel_text.is_some() {
         item(ui, ic::COPY, tr("Copiar texto", "Copy Text"), "Ctrl+C", true, Cmd::CopyText);
         item(ui, ic::PENCIL_SIMPLE_LINE, tr("Editar", "Edit"), "Ctrl+E", true, Cmd::ToggleEditAll);
         menu_sep(ui, p);
@@ -91,20 +104,19 @@ fn page_context_menu(ui: &mut egui::Ui, p: &Palette, cmds: &mut Vec<Cmd>, dv: &D
         item(ui, ic::TEXT_UNDERLINE, tr("Subrayar", "Underline"), "", true, Cmd::Markup(Markup::Underline));
         item(ui, ic::TEXT_STRIKETHROUGH, tr("Tachar", "Strikethrough"), "", true, Cmd::Markup(Markup::Strikeout));
         item(ui, ic::WAVE_SINE, tr("Subrayado ondulado", "Squiggly"), "", true, Cmd::Markup(Markup::Squiggly));
-        item(ui, ic::TEXT_AA, tr("Marca de inserción", "Caret"), "", true, Cmd::Soon("Marca de inserción", "Caret"));
         menu_sep(ui, p);
         item(ui, ic::NOTE, tr("Añadir nota al texto", "Add notes to text"), "", true, Cmd::NoteOnSelection);
-        item(ui, ic::BOOKMARK_SIMPLE, tr("Añadir marcador", "Add Bookmark"), "", true, Cmd::Soon("Marcadores", "Bookmarks"));
+        item(ui, ic::BOOKMARK_SIMPLE, tr("Añadir marcador", "Add Bookmark"), "", true, Cmd::Tool(ToolCmd::AddBookmark));
         menu_sep(ui, p);
-        item(ui, ic::LINK, tr("Crear enlace", "Create Link"), "", true, Cmd::Soon("Enlaces", "Links"));
+        item(ui, ic::LINK, tr("Crear enlace", "Create Link"), "", true, Cmd::Tool(ToolCmd::LinkText));
     } else if dv.sel_area.is_some() {
         item(ui, ic::ERASER, tr("Borrar el contenido", "Erase content"), "", true, Cmd::EraseArea);
         item(ui, ic::IMAGE, tr("Guardar como imagen…", "Save as image…"), "", true, Cmd::SaveAreaImage);
-        item(ui, ic::SCAN, tr("OCR de la zona", "OCR area"), "", true, Cmd::Soon("OCR de la zona", "OCR area"));
+        item(ui, ic::SCAN, tr("OCR de la zona", "OCR area"), "", true, Cmd::Tool(ToolCmd::OcrArea));
         menu_sep(ui, p);
         item(ui, ic::SELECTION_SLASH, tr("Deseleccionar", "Deselect"), "Esc", true, Cmd::Deselect);
     } else {
-        item(ui, ic::CLIPBOARD, tr("Pegar", "Paste"), "Ctrl+V", true, Cmd::Soon("Pegar en la página", "Paste on page"));
+        item(ui, ic::CLIPBOARD, tr("Pegar", "Paste"), "Ctrl+V", true, Cmd::PastePages);
         item(ui, ic::SELECTION_ALL, tr("Seleccionar todo", "Select All"), "Ctrl+A", true, Cmd::SelectAllText);
         item(ui, ic::PENCIL_SIMPLE_LINE, tr("Editar", "Edit"), "Ctrl+E", true, Cmd::ToggleEditAll);
         menu_sep(ui, p);
@@ -115,7 +127,7 @@ fn page_context_menu(ui: &mut egui::Ui, p: &Palette, cmds: &mut Vec<Cmd>, dv: &D
             Some((k, pt)) => item(ui, ic::NOTE, tr("Añadir nota", "Add Note"), "", true, Cmd::AddNote(k, pt)),
             None => item(ui, ic::NOTE, tr("Añadir nota", "Add Note"), "", false, Cmd::ToggleNoteTool),
         }
-        item(ui, ic::BOOKMARK_SIMPLE, tr("Añadir marcador", "Add Bookmark"), "", true, Cmd::Soon("Marcadores", "Bookmarks"));
+        item(ui, ic::BOOKMARK_SIMPLE, tr("Añadir marcador", "Add Bookmark"), "", true, Cmd::Tool(ToolCmd::AddBookmark));
         menu_sep(ui, p);
         item(ui, ic::PRINTER, tr("Imprimir", "Print"), "Ctrl+P", true, Cmd::Print);
         w::submenu_item(ui, p, ic::EXPORT, tr("Exportar a", "Export To"), true, |ui| {
@@ -147,6 +159,8 @@ impl App {
         let mut substituted: Option<String> = None;
         let fmt = self.fmt.clone();
         let dialog_open = self.dialog.is_some();
+        let shape_style = self.shape_style.clone();
+        let design = self.ribbon == crate::app::RibbonTab::Form;
         let Some(dv) = self.cur_mut() else { return };
         dv.sync_revision();
 
@@ -273,7 +287,12 @@ impl App {
                 // tamaño real de la zona visible (puede ser algo menor que el panel)
                 let vsz = avail;
                 let max_w = dv.doc.pages.iter().map(|i| i.w).fold(1.0f32, f32::max);
-                let usable_w = (vsz.x - 2.0 * GAP).max(40.0);
+                let mode = dv.page_mode;
+                let double = mode == PageMode::Double && n > 1;
+                // página que se ve en el modo de una sola
+                let only = (mode == PageMode::Single).then(|| dv.goto_page.unwrap_or(dv.current).min(n - 1));
+                let across = if double { 2.0 } else { 1.0 };
+                let usable_w = ((vsz.x - (1.0 + across) * GAP) / across).max(40.0);
                 if dv.first_layout {
                     dv.first_layout = false;
                     if max_w * BASE > usable_w {
@@ -293,16 +312,30 @@ impl App {
                 let from_fit = dv.zoom_from.is_some() && !pending_before;
 
                 // posición de cada página para un zoom dado
-                let heights: Vec<f32> = dv.doc.pages.iter().map(|i| i.h).collect();
+                // (de dos en dos, las de una fila comparten la altura mayor)
+                let heights: Vec<f32> = (0..n)
+                    .map(|k| {
+                        let h = |i: usize| dv.doc.pages.get(i).map(|p| p.h).unwrap_or(0.0);
+                        if double { h(k & !1).max(h(k | 1)) } else { h(k) }
+                    })
+                    .collect();
                 let layout = |z: f32| -> (Vec<f32>, f32, f32) {
                     let sc = z * BASE;
                     let mut tops = Vec::with_capacity(heights.len());
                     let mut y = GAP;
-                    for h in &heights {
-                        tops.push(y);
-                        y += h * sc + GAP;
+                    if let Some(k) = only {
+                        let h = heights[k] * sc + 2.0 * GAP;
+                        // más baja que la vista: centrada en vertical
+                        let top = GAP + ((vsz.y - h) / 2.0).max(0.0);
+                        return (vec![top; heights.len()], h.max(vsz.y), (max_w * sc + 2.0 * GAP).max(vsz.x));
                     }
-                    (tops, y, (max_w * sc + 2.0 * GAP).max(vsz.x))
+                    for (k, h) in heights.iter().enumerate() {
+                        tops.push(y);
+                        if !double || k % 2 == 1 || k + 1 == heights.len() {
+                            y += h * sc + GAP;
+                        }
+                    }
+                    (tops, y, (across * max_w * sc + (1.0 + across) * GAP).max(vsz.x))
                 };
                 // desplazamiento que deja bajo el punto `rel` de la vista lo mismo que había antes
                 let anchored = |old: f32, new: f32, rel: Vec2, base: Vec2| -> Vec2 {
@@ -311,7 +344,7 @@ impl App {
                     let ratio = new / old;
                     let x = if cw_n <= vsz.x + 0.5 { 0.0 } else { (base.x + rel.x - cw_o / 2.0) * ratio + cw_n / 2.0 - rel.x };
                     let yc = base.y + rel.y;
-                    let k = tops_o.iter().rposition(|t| *t <= yc).unwrap_or(0);
+                    let k = only.unwrap_or_else(|| tops_o.iter().rposition(|t| *t <= yc).unwrap_or(0));
                     let (ho, hn) = (heights[k] * old * BASE, heights[k] * new * BASE);
                     let inside = yc - tops_o[k];
                     // dentro de la página se escala; los márgenes entre páginas no cambian de tamaño
@@ -358,7 +391,25 @@ impl App {
                 let max_scroll = vec2((content_w - avail.x).max(0.0), (total_h - avail.y).max(0.0));
                 let mut scroll = dv.pending_scroll.take().unwrap_or(dv.scroll);
                 if zd == 1.0 && ui.rect_contains_pointer(view) && !egui::Popup::is_any_open(&ctx) {
-                    scroll -= ui.input(|i| i.smooth_scroll_delta);
+                    let d = ui.input(|i| i.smooth_scroll_delta);
+                    // de una en una: al llegar al borde, la rueda pasa la página
+                    if let Some(k) = only {
+                        if now - dv.turned_at > 0.35 {
+                            let next = if d.y < -1.0 && scroll.y >= max_scroll.y - 0.5 && k + 1 < n {
+                                Some(k + 1)
+                            } else if d.y > 1.0 && scroll.y <= 0.5 && k > 0 {
+                                Some(k - 1)
+                            } else {
+                                None
+                            };
+                            if next.is_some() {
+                                dv.goto_page = next;
+                                dv.turned_at = now;
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
+                    scroll -= d;
                 }
                 scroll = scroll.clamp(Vec2::ZERO, max_scroll);
                 let hand = dv.tool == Tool::Hand;
@@ -383,7 +434,20 @@ impl App {
                     let mut patch_budget = 1;
                     let (mut first_vis, mut last_vis) = (usize::MAX, 0usize);
 
+                    // borde izquierdo de cada página dentro del contenido
+                    let left = |k: usize, pw: f32| -> f32 {
+                        if !double {
+                            (content_w - pw) / 2.0
+                        } else if k % 2 == 0 {
+                            (content_w - GAP) / 2.0 - pw
+                        } else {
+                            (content_w + GAP) / 2.0
+                        }
+                    };
                     for k in 0..n {
+                        if only.map(|o| o != k).unwrap_or(false) {
+                            continue;
+                        }
                         let info = dv.doc.pages[k];
                         let (pw, ph) = (info.w * scale, info.h * scale);
                         let top = area.min.y + tops[k];
@@ -399,7 +463,7 @@ impl App {
                         let (vw, vh) = ((pw * ppp).round().max(8.0), (ph * ppp).round().max(8.0));
                         let whole = vw * vh <= FULL_PIXELS;
                         let want = if whole { vw as u32 } else { (BASE_PIXELS * info.w / info.h).sqrt().min(vw).max(8.0) as u32 };
-                        let rect = Rect::from_min_size(pos2(snap(area.min.x + (content_w - pw) / 2.0), snap(top)), vec2(vw / ppp, vh / ppp));
+                        let rect = Rect::from_min_size(pos2(snap(area.min.x + left(k, pw)), snap(top)), vec2(vw / ppp, vh / ppp));
 
                         let inter = rect.intersect(seen);
                         let on_screen = inter.width() > 0.0 && inter.height() > 0.0;
@@ -801,7 +865,12 @@ impl App {
                     }
 
                     // notas e imágenes: se quedan con el clic o el arrastre que les toca
-                    let taken = crate::objects::layer(&ctx, ui, &p, dv, &shown, scale, view, &resp, &mut cmds, hand);
+                    dv.page_rects.clone_from(&shown);
+                    // formas y dibujo primero; después los campos, y por último notas e imágenes
+                    let taken = crate::draw::layer(&ctx, ui, &p, dv, &shape_style, &shown, scale, view, &resp, &mut cmds, hand)
+                        || (!hand && !dv.edit_all && !dv.add_text && crate::forms::layer(&ctx, ui, dv, &shown, scale, view, &resp, &mut cmds, design))
+                        || link_layer(&ctx, dv, &locate, &resp, &mut cmds)
+                        || crate::objects::layer(&ctx, ui, &p, dv, &shown, scale, view, &resp, &mut cmds, hand);
                     if taken {
                     } else if dv.editing.is_some() {
                         // con un cuadro de edición abierto, pulsar fuera lo confirma
@@ -1361,11 +1430,11 @@ impl App {
                                         w::vsep(ui, &p, 18.0);
                                         btn(ui, ic::COPY, tr("Copiar texto (Ctrl+C)", "Copy text (Ctrl+C)"), Cmd::CopyText);
                                         btn(ui, ic::PENCIL_SIMPLE_LINE, tr("Editar (Ctrl+E)", "Edit (Ctrl+E)"), Cmd::ToggleEditAll);
-                                        btn(ui, ic::NOTE, tr("Añadir nota", "Add note"), Cmd::Soon("Notas", "Notes"));
+                                        btn(ui, ic::NOTE, tr("Añadir nota", "Add note"), Cmd::NoteOnSelection);
                                     } else {
                                         btn(ui, ic::ERASER, tr("Borrador de contenido", "Content Eraser"), Cmd::EraseArea);
                                         btn(ui, ic::IMAGE, tr("Guardar como imagen", "Save as image"), Cmd::SaveAreaImage);
-                                        btn(ui, ic::SCAN, tr("OCR de la zona", "OCR area"), Cmd::Soon("OCR de la zona", "OCR area"));
+                                        btn(ui, ic::SCAN, tr("OCR de la zona", "OCR area"), Cmd::Tool(ToolCmd::OcrArea));
                                         btn(ui, ic::CROP, tr("Recortar la página a la zona", "Crop page to area"), Cmd::Crop);
                                     }
                                 });
@@ -1570,4 +1639,37 @@ pub fn rotate_cursor(ctx: &egui::Context, at: Option<Pos2>) {
         painter.text(at + d, egui::Align2::CENTER_CENTER, ic::ARROW_CLOCKWISE, theme::icon(21.0), Color32::WHITE);
     }
     painter.text(at, egui::Align2::CENTER_CENTER, ic::ARROW_CLOCKWISE, theme::icon(21.0), Color32::from_rgb(25, 25, 30));
+}
+
+/// Enlaces del documento: la mano al pasar por encima, y se siguen con un clic. Devuelve si se
+/// quedó con el clic.
+fn link_layer(ctx: &egui::Context, dv: &mut DocView, locate: &dyn Fn(Pos2) -> Option<(usize, (f32, f32))>, resp: &egui::Response, cmds: &mut Vec<Cmd>) -> bool {
+    if dv.edit_all || dv.add_text || dv.mark_tool.is_some() || dv.note_tool {
+        return false;
+    }
+    if resp.secondary_clicked() {
+        dv.ctx_link = resp.interact_pointer_pos().and_then(locate).and_then(|(k, pt)| dv.link_at(k, pt).map(|l| (k, l)));
+    }
+    let Some((k, pt)) = resp.hover_pos().and_then(locate) else { return false };
+    let Some(l) = dv.link_at(k, pt) else { return false };
+    if dv.drag.is_none() && !egui::Popup::is_any_open(ctx) {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        let tip = match &l.target {
+            crate::doctools::Target::Url(u) => u.clone(),
+            crate::doctools::Target::Page(p) => format!("{} {}", tr("Ir a la página", "Go to page"), p + 1),
+            crate::doctools::Target::Other => tr("Enlace", "Link").into(),
+        };
+        egui::Area::new(egui::Id::unique("link_tip")).order(egui::Order::Tooltip).fixed_pos(resp.hover_pos().unwrap_or_default() + vec2(14.0, 18.0)).interactable(false).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width(360.0);
+                ui.label(egui::RichText::new(tip).font(theme::reg(12.0)));
+            });
+        });
+    }
+    // el doble clic selecciona la palabra: solo cuenta el clic simple
+    if resp.clicked() && !resp.double_clicked() {
+        cmds.push(Cmd::Tool(ToolCmd::LinkOpen(l.target)));
+        return true;
+    }
+    false
 }

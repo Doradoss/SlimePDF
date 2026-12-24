@@ -9,6 +9,7 @@
 
 use crate::app::{App, Dialog};
 use crate::i18n::tr;
+use crate::scan;
 use crate::theme;
 use crate::widgets as w;
 use egui::vec2;
@@ -41,12 +42,25 @@ pub struct Line {
 pub struct Page {
     pub page: usize,
     pub lines: Vec<Line>,
+    /// Estilo de cada línea y palabras que pasan a ser texto de verdad (modos 0 y 2).
+    pub styled: Vec<(Option<scan::Styled>, Vec<bool>)>,
+    /// Imagen de la página sin esas palabras, si la página es un escaneo.
+    pub picture: Option<scan::Jpeg>,
+}
+
+/// Lo que devuelve el trabajo en segundo plano.
+pub struct Done {
+    /// El documento con las páginas ya enderezadas, si hubo que enderezar alguna.
+    pub bytes: Option<Vec<u8>>,
+    /// Páginas enderezadas y grados corregidos.
+    pub turned: Vec<(usize, f32)>,
+    pub pages: Vec<Page>,
 }
 
 pub enum Msg {
     /// Páginas terminadas y total.
     Progress(usize, usize),
-    Done(Res<Vec<Page>>),
+    Done(Res<Done>),
 }
 
 fn werr(e: windows::core::Error) -> String {
@@ -130,11 +144,13 @@ fn sample_colors(rgba: &[u8], w: u32, h: u32, r: [f32; 4]) -> ([f64; 3], [f64; 3
     };
     let n = px.len();
     // el papel es lo más claro (la mayoría de los píxeles); la tinta, lo más oscuro
-    (avg(&px[n * 6 / 10..]), avg(&px[..(n / 12).max(1)]))
+    (avg(&px[n * 6 / 10..]), avg(&px[..(n / 30).max(1)]))
 }
 
 /// Reconoce las páginas indicadas. Avisa del avance por `tx` y se detiene si `cancel`.
-pub fn run(pdfium: &'static Pdfium, bytes: Vec<u8>, password: Option<String>, pages: &[usize], langs: &[String], dpi: u32, cancel: &AtomicBool, tx: Option<&Sender<Msg>>) -> Res<Vec<Page>> {
+pub fn run(pdfium: &'static Pdfium, bytes: Vec<u8>, password: Option<String>, pages: &[usize], langs: &[String], dpi: u32, mode: u8, cancel: &AtomicBool, tx: Option<&Sender<Msg>>) -> Res<Vec<Page>> {
+    // para dejar la página sin las letras hay que saber cómo es la imagen original
+    let copy = if mode == 0 { Some(scan::open_copy(pdfium, bytes.clone(), password.clone())?) } else { None };
     let mut engines = Vec::new();
     for tag in langs {
         if let Ok(e) = Language::CreateLanguage(&HSTRING::from(tag.as_str())).and_then(|l| OcrEngine::TryCreateFromLanguage(&l)) {
@@ -175,19 +191,78 @@ pub fn run(pdfium: &'static Pdfium, bytes: Vec<u8>, password: Option<String>, pa
         }
         let k = (pw / w as f32, ph / h as f32);
         let to_pt = |r: [f32; 4]| [r[0] * k.0, r[1] * k.1, r[2] * k.0, r[3] * k.1];
-        let lines = best
+        let mut lines: Vec<Line> = best
             .into_iter()
             .map(|(words, rect)| {
                 let (bg, fg) = sample_colors(&rgba, w, h, rect);
                 Line { words: words.into_iter().map(|(text, r)| Word { text, rect: to_pt(r) }).collect(), rect: to_pt(rect), bg, fg }
             })
             .collect();
-        out.push(Page { page: p, lines });
+        let (mut styled, mut picture) = (Vec::new(), None);
+        if !lines.is_empty() {
+            let len = (w * h * 4) as usize;
+            if let Some(img) = image::RgbaImage::from_raw(w, h, rgba[..len].to_vec()) {
+                let mut fixed = Vec::new();
+                styled = scan::style(&img, &lines, w as f32 / pw, mode == 2, &mut fixed);
+                for (l, i, t) in fixed {
+                    lines[l].words[i].text = t;
+                }
+                if let Some((doc, sw)) = copy.as_ref().and_then(|d| scan::scan_width(d, p).map(|s| (d, s))) {
+                    if let Some(mut pic) = scan::render(doc, p, sw) {
+                        let k = pic.width() as f32 / pw;
+                        scan::clean(&mut pic, &lines, &styled, k);
+                        picture = Some(scan::Jpeg::new(&pic)?);
+                    }
+                }
+            }
+        }
+        out.push(Page { page: p, lines, styled, picture });
         if let Some(tx) = tx {
             let _ = tx.send(Msg::Progress(i + 1, pages.len()));
         }
     }
     Ok(out)
+}
+
+/// Endereza (si se pide) y reconoce. Todo en segundo plano, sobre una copia del documento.
+#[allow(clippy::too_many_arguments)]
+pub fn job(pdfium: &'static Pdfium, bytes: Vec<u8>, password: Option<String>, pages: &[usize], langs: &[String], dpi: u32, mode: u8, straight: bool, cancel: &AtomicBool, tx: Option<&Sender<Msg>>) -> Res<Done> {
+    let (mut bytes, mut turned) = (bytes, Vec::new());
+    if straight {
+        let mut doc = scan::open_copy(pdfium, bytes.clone(), password.clone())?;
+        // solo los escaneos: una página con texto de verdad no se toca sin que se pida
+        for &p in pages {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancel".into());
+            }
+            if scan::scan_width(&doc, p).is_some() {
+                turned.extend(scan::straighten_pages(&mut doc, &[p], None, true)?);
+            }
+        }
+        if !turned.is_empty() {
+            bytes = doc.bytes.clone();
+        }
+    }
+    let list = run(pdfium, bytes.clone(), password, pages, langs, dpi, mode, cancel, tx)?;
+    Ok(Done { bytes: (!turned.is_empty()).then_some(bytes), turned, pages: list })
+}
+
+/// Pasa el estilo de una línea a coordenadas del PDF.
+fn styled_line(info: &crate::engine::PageInfo, s: &scan::Styled) -> Option<crate::pdfedit::StyledLine> {
+    let at = |x: f32, low: f32| {
+        let p = info.to_pdf(x, s.base + s.slope * x + low);
+        (p.0 as f64, p.1 as f64)
+    };
+    let (a, b) = (at(0.0, 0.0), at(100.0, 0.0));
+    let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt().max(1e-6);
+    let mut runs = Vec::new();
+    for r in &s.runs {
+        let f = crate::fonts::load(&r.family, r.bold, r.italic).ok()?;
+        let spec = crate::pdfedit::FontSpec { base: f.ps_name.clone(), embed: Some(f) };
+        runs.push((spec, r.words.iter().map(|(t, x)| (t.clone(), at(*x, 0.0))).collect()));
+    }
+    let rules = s.rules.iter().map(|(x0, x1, low, t)| [at(*x0, low - t / 2.0), at(*x1, low - t / 2.0), at(*x1, low + t / 2.0), at(*x0, low + t / 2.0)]).collect();
+    Some(crate::pdfedit::StyledLine { dir: ((b.0 - a.0) / len, (b.1 - a.1) / len), size: s.size as f64, stretch: s.stretch as f64, fg: s.fg, runs, rules })
 }
 
 /// Pasa lo reconocido en una página a coordenadas del PDF, listo para escribirlo.
@@ -232,6 +307,8 @@ pub struct OcrState {
     /// 0 = texto editable, 1 = texto buscable sobre la imagen, 2 = solo texto.
     pub mode: u8,
     pub dpi: u32,
+    /// Enderezar antes las páginas torcidas.
+    pub straight: bool,
 }
 
 impl OcrState {
@@ -250,7 +327,7 @@ impl OcrState {
                 l.2 = true;
             }
         }
-        OcrState { langs, range: 0, from: 1, to: count.max(1), current, count, advanced: false, mode: 1, dpi: 300 }
+        OcrState { langs, range: 0, from: 1, to: count.max(1), current, count, advanced: false, mode: 1, dpi: 300, straight: true }
     }
 
     pub fn pages(&self) -> Vec<usize> {
@@ -268,6 +345,9 @@ impl OcrState {
         self.langs.iter().filter(|l| l.2).map(|l| l.0.clone()).collect()
     }
 }
+
+/// Valor de `OcrRun::mode` cuando el trabajo es solo enderezar páginas.
+pub const STRAIGHTEN: u8 = 9;
 
 /// Reconocimiento en marcha.
 pub struct OcrRun {
@@ -340,18 +420,21 @@ impl App {
             ui.label(egui::RichText::new(format!("/ {}", st.count)).color(p.muted));
         });
 
+        head(ui, tr("Resultado", "Output"));
+        ui.radio_value(&mut st.mode, 1, tr("Texto buscable sobre la imagen", "Searchable Text in Image"))
+            .on_hover_text(tr("La página se ve igual; debajo queda una capa de texto invisible para buscar, seleccionar y copiar.", "The page looks the same; an invisible text layer lets you search, select and copy."));
+        ui.radio_value(&mut st.mode, 0, tr("Texto editable", "Editable Text"))
+            .on_hover_text(tr("Sustituye el texto de la imagen por texto de verdad, con la fuente instalada que más se le parece. Luego se puede cambiar con «Editar todo».", "Replaces the text in the image with real text, using the closest installed font. You can then change it with Edit All."));
+        ui.radio_value(&mut st.mode, 2, tr("Solo texto", "Text Only")).on_hover_text(tr("Quita la imagen y deja únicamente el texto reconocido.", "Removes the image and keeps only the recognized text."));
+        ui.add_space(2.0);
+        ui.checkbox(&mut st.straight, tr("Enderezar antes las páginas torcidas", "Straighten tilted pages first"));
+
         ui.add_space(4.0);
         let label = if st.advanced { tr("Ocultar ajustes avanzados", "Hide Advanced Settings") } else { tr("Mostrar ajustes avanzados", "Show Advanced Settings") };
         if ui.link(label).clicked() {
             st.advanced = !st.advanced;
         }
         if st.advanced {
-            head(ui, tr("Resultado", "Output"));
-            ui.radio_value(&mut st.mode, 0, tr("Texto editable", "Editable Text"))
-                .on_hover_text(tr("Sustituye el texto de la imagen por texto de verdad, que luego se puede cambiar con «Editar todo».", "Replaces the text in the image with real text you can then change with Edit All."));
-            ui.radio_value(&mut st.mode, 1, tr("Texto buscable sobre la imagen", "Searchable Text in Image"))
-                .on_hover_text(tr("La página se ve igual; debajo queda una capa de texto invisible para buscar, seleccionar y copiar.", "The page looks the same; an invisible text layer lets you search, select and copy."));
-            ui.radio_value(&mut st.mode, 2, tr("Solo texto", "Text Only")).on_hover_text(tr("Quita la imagen y deja únicamente el texto reconocido.", "Removes the image and keeps only the recognized text."));
             head(ui, tr("Resolución de lectura", "Downsample To"));
             egui::ComboBox::from_id_salt("ocr_dpi").width(120.0).selected_text(format!("{} ppp", st.dpi)).show_ui(ui, |ui| {
                 for d in [150u32, 300, 600] {
@@ -379,17 +462,47 @@ impl App {
         let Ok(pdfium) = self.pdfium.clone() else { return };
         let Some(dv) = self.cur() else { return };
         let (bytes, password, doc_id) = (dv.doc.bytes.clone(), dv.doc.password.clone(), dv.id);
-        let (pages, langs, dpi) = (st.pages(), st.chosen(), st.dpi);
+        let (pages, langs, dpi, mode, straight) = (st.pages(), st.chosen(), st.dpi, st.mode, st.straight);
         let total = pages.len();
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
         let (flag, ctx2) = (cancel.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let res = run(pdfium, bytes, password, &pages, &langs, dpi, &flag, Some(&tx));
+            let res = job(pdfium, bytes, password, &pages, &langs, dpi, mode, straight, &flag, Some(&tx));
             let _ = tx.send(Msg::Done(res));
             ctx2.request_repaint();
         });
         self.ocr = Some(OcrRun { rx, cancel, mode: st.mode, doc_id, done: 0, total });
+        self.dialog = Some(Dialog::OcrProgress);
+    }
+
+    /// Endereza páginas en segundo plano (`angle` = None: se mide cada una).
+    pub fn start_straighten(&mut self, ctx: &egui::Context, pages: Vec<usize>, angle: Option<f32>, perspective: bool) {
+        let Ok(pdfium) = self.pdfium.clone() else { return };
+        let Some(dv) = self.cur() else { return };
+        let (bytes, password, doc_id) = (dv.doc.bytes.clone(), dv.doc.password.clone(), dv.id);
+        let total = pages.len();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (flag, ctx2) = (cancel.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let work = || -> Res<Done> {
+                let mut doc = scan::open_copy(pdfium, bytes, password)?;
+                let mut turned = Vec::new();
+                for (i, p) in pages.iter().enumerate() {
+                    if flag.load(Ordering::Relaxed) {
+                        return Err("cancel".into());
+                    }
+                    turned.extend(scan::straighten_pages(&mut doc, &[*p], angle, perspective)?);
+                    let _ = tx.send(Msg::Progress(i + 1, total));
+                }
+                Ok(Done { bytes: (!turned.is_empty()).then(|| doc.bytes.clone()), turned, pages: Vec::new() })
+            };
+            let res = work();
+            let _ = tx.send(Msg::Done(res));
+            ctx2.request_repaint();
+        });
+        self.ocr = Some(OcrRun { rx, cancel, mode: STRAIGHTEN, doc_id, done: 0, total });
         self.dialog = Some(Dialog::OcrProgress);
     }
 
@@ -398,7 +511,7 @@ impl App {
         let p = self.pal;
         ui.set_width(380.0);
         let (done, total) = self.ocr.as_ref().map(|o| (o.done, o.total)).unwrap_or((0, 1));
-        ui.label(egui::RichText::new(format!("{} {} {} {}…", tr("Leyendo la página", "Reading page"), (done + 1).min(total.max(1)), tr("de", "of"), total)).font(theme::reg(13.5)));
+        ui.label(egui::RichText::new(format!("{} {} {} {}…", if self.ocr.as_ref().is_some_and(|o| o.mode == STRAIGHTEN) { tr("Enderezando la página", "Straightening page") } else { tr("Leyendo la página", "Reading page") }, (done + 1).min(total.max(1)), tr("de", "of"), total)).font(theme::reg(13.5)));
         ui.add_space(6.0);
         ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_width(380.0).desired_height(8.0));
         ui.add_space(14.0);
@@ -415,7 +528,7 @@ impl App {
     /// Recoge el avance y, al terminar, escribe el texto reconocido en el documento.
     pub fn poll_ocr(&mut self, ctx: &egui::Context) {
         let Some(run) = self.ocr.as_mut() else { return };
-        let mut finished: Option<Res<Vec<Page>>> = None;
+        let mut finished: Option<Res<Done>> = None;
         loop {
             match run.rx.try_recv() {
                 Ok(Msg::Progress(d, t)) => {
@@ -440,10 +553,35 @@ impl App {
         }
         match result {
             Err(e) if e == "cancel" => self.say(ctx, tr("Reconocimiento cancelado", "Recognition cancelled")),
+            Err(e) if run.mode == STRAIGHTEN => self.fail(ctx, crate::app::edit_error(&e)),
             Err(e) => self.fail(ctx, format!("{} ({e})", tr("No se pudo reconocer el texto", "Text recognition failed"))),
-            Ok(pages) => {
+            Ok(mut done) => {
                 let Some(dv) = self.docs.iter_mut().find(|d| d.id == run.doc_id) else { return };
-                match apply(&mut dv.doc, &pages, run.mode) {
+                if run.mode == STRAIGHTEN {
+                    let n = done.turned.len();
+                    if let Some(b) = done.bytes {
+                        if let Err(e) = dv.doc.replace(b) {
+                            return self.fail(ctx, crate::app::edit_error(&e));
+                        }
+                        dv.after_change();
+                    }
+                    let text = match (n, done.turned.first()) {
+                        (0, _) => tr("Las páginas ya estaban rectas", "The pages were already straight").to_string(),
+                        (1, Some((p, a))) => format!("{} {} {} ({:.1}°)", tr("Página", "Page"), p + 1, tr("enderezada", "straightened"), a.abs()),
+                        _ => format!("{n} {}", tr("páginas enderezadas", "pages straightened")),
+                    };
+                    return self.say(ctx, text);
+                }
+                let depth = dv.doc.undo_depth();
+                if let Some(b) = done.bytes {
+                    if let Err(e) = dv.doc.replace(b) {
+                        return self.fail(ctx, crate::app::edit_error(&e));
+                    }
+                    dv.after_change();
+                }
+                let applied = apply(&mut dv.doc, &mut done.pages, run.mode);
+                dv.doc.squash_undo(depth);
+                match applied {
                     Ok(0) => {
                         self.say(ctx, tr("No se encontró texto en esas páginas", "No text was found on those pages"));
                     }
@@ -459,7 +597,7 @@ impl App {
 }
 
 /// Escribe en el documento lo reconocido (un solo paso de deshacer). Devuelve las palabras.
-pub fn apply(doc: &mut crate::engine::Doc, pages: &[Page], mode: u8) -> Res<usize> {
+pub fn apply(doc: &mut crate::engine::Doc, pages: &mut [Page], mode: u8) -> Res<usize> {
     if pages.iter().all(|p| p.lines.is_empty()) {
         return Ok(0);
     }
@@ -471,7 +609,36 @@ pub fn apply(doc: &mut crate::engine::Doc, pages: &[Page], mode: u8) -> Res<usiz
             if p.lines.is_empty() {
                 continue;
             }
-            n += ed.add_ocr(p.page, &to_pdf(info, p), mode, info.rot, std)?;
+            let plain = to_pdf(info, p);
+            if mode == 1 || p.styled.iter().all(|s| s.0.is_none()) {
+                // sin nada que imitar (o sin fuentes): una capa invisible no estropea la página
+                n += ed.add_ocr(p.page, &plain, if mode == 0 { 1 } else { mode }, info.rot, std)?;
+                continue;
+            }
+            let lines: Vec<_> = p.styled.iter().filter_map(|s| s.0.as_ref()).filter_map(|s| styled_line(info, s)).collect();
+            if lines.is_empty() {
+                return Err("nofont".into());
+            }
+            let mut cover = Vec::new();
+            match p.picture.take() {
+                Some(img) => scan::set_picture(ed, p.page, img, info)?,
+                None if mode == 0 => cover.extend(plain.iter().zip(&p.styled).filter(|v| v.1 .0.is_some()).map(|(l, _)| (l.cover, l.bg))),
+                None => {}
+            }
+            n += ed.add_styled(p.page, &lines, &cover, mode == 2, std)?;
+            // lo que se queda como imagen (firmas, sellos, logotipos) al menos se puede buscar
+            let rest: Vec<crate::pdfedit::OcrLine> = plain
+                .into_iter()
+                .zip(&p.styled)
+                .filter_map(|(mut l, (_, ok))| {
+                    let mut i = 0;
+                    l.words.retain(|_| { i += 1; !ok.get(i - 1).copied().unwrap_or(false) });
+                    (!l.words.is_empty()).then_some(l)
+                })
+                .collect();
+            if !rest.is_empty() && mode == 0 {
+                n += ed.add_ocr(p.page, &rest, 1, info.rot, std)?;
+            }
         }
         Ok(n)
     })

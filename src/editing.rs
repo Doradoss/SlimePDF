@@ -309,6 +309,12 @@ impl EditSession {
 
         let depth = self.mini.undo_depth();
         let mut res = Ok(());
+        // con tamaños distintos ya no se sabría por las distancias que es un solo párrafo
+        if style.size.is_some() || style.script != 0 {
+            let l0 = self.line;
+            self.mini.edit(|ed, std| ed.tag_block(0, l0, std))?;
+            self.refresh()?;
+        }
         let mut shifts: Vec<f64> = vec![0.0; block_keys.len()];
         let mut reflowed = false;
         let old_right = block.iter().filter_map(|l| self.geom.lines[*l].alongs.last().copied()).fold(f64::MIN, f64::max);
@@ -331,13 +337,15 @@ impl EditSession {
         // nuevo espaciado: el interlineado crece (o encoge) con el tamaño de las líneas enteras
         if res.is_ok() {
             if let Some(new) = style.size {
-                let ratios: Vec<f64> = old_sizes.iter().zip(&full).map(|(old, f)| if *f && *old > 0.1 { new / old } else { 1.0 }).collect();
+                let sizes: Vec<f64> = old_sizes.iter().zip(&full).map(|(old, f)| if *f { new } else { *old }).collect();
                 // cada línea cambiada separa en proporción su distancia a la de encima; las de
                 // debajo se mueven lo mismo para no montarse
                 let nrm = (-dir.1, dir.0);
                 let mut acc = 0.0;
                 for k in 1..block_keys.len() {
-                    acc += (block_keys[k].0 - block_keys[k - 1].0) * (ratios[k] - 1.0);
+                    // manda la mayor de las dos líneas: si no, la pequeña se metería en la grande
+                    let ratio = sizes[k].max(sizes[k - 1]) / old_sizes[k].max(old_sizes[k - 1]).max(0.1);
+                    acc += (block_keys[k].0 - block_keys[k - 1].0) * (ratio - 1.0);
                     shifts[k] = acc;
                 }
                 let moves: Vec<(usize, (f64, f64))> = block_keys

@@ -1,6 +1,11 @@
 //! Tira de pestañas de documentos, cinta de herramientas y barra de estado.
 
-use crate::app::{App, Cmd, Fit, RibbonTab, Side, Tool};
+use crate::app::{App, Cmd, Fit, PageMode, RibbonTab, Side, Tool};
+use crate::draw::{DrawCmd, DrawTool};
+use crate::forms::FieldKind;
+use crate::pagedecor::DecorKind;
+use crate::shapes::Kind;
+use crate::toolsui::ToolCmd;
 use crate::i18n::tr;
 use crate::icons as ic;
 use crate::theme::{self, Palette};
@@ -79,8 +84,8 @@ fn file_menu(
         cmds.push(Cmd::SaveAs);
     }
     w::submenu_item(ui, p, ic::FLOPPY_DISK, tr("Guardar como otro", "Save As Other"), has_doc, |ui| {
-        sub(ui, p, cmds, ic::ARROWS_IN, tr("PDF de tamaño reducido", "Reduced-size PDF"), Cmd::Soon("PDF de tamaño reducido", "Reduced-size PDF"));
-        sub(ui, p, cmds, ic::STACK_SIMPLE, tr("PDF aplanado", "Flattened PDF"), Cmd::Soon("PDF aplanado", "Flattened PDF"));
+        sub(ui, p, cmds, ic::ARROWS_IN, tr("PDF de tamaño reducido", "Reduced-size PDF"), Cmd::Tool(ToolCmd::Compress));
+        sub(ui, p, cmds, ic::STACK_SIMPLE, tr("PDF aplanado", "Flattened PDF"), Cmd::Tool(ToolCmd::Flatten));
         sub(ui, p, cmds, ic::ARCHIVE, tr("PDF/A (archivo)", "PDF/A (archival)"), Cmd::Soon("PDF/A", "PDF/A"));
     });
     w::submenu_item(ui, p, ic::FOLDER, tr("Guardar en carpeta reciente", "Save in Recent Folder"), has_doc && !folders.is_empty(), |ui| {
@@ -101,7 +106,7 @@ fn file_menu(
         sub(ui, p, cmds, ic::MARKDOWN_LOGO, "Markdown", Cmd::ConvertTo(crate::convert::Target::Markdown));
         sub(ui, p, cmds, ic::FILE_TEXT, "RTF", Cmd::Soon("Exportar a RTF", "Export to RTF"));
         sub(ui, p, cmds, ic::ARCHIVE, "PDF/A", Cmd::Soon("Exportar a PDF/A", "Export to PDF/A"));
-        sub(ui, p, cmds, ic::FILE_IMAGE, tr("PDF basado en imagen", "Image-based PDF"), Cmd::Soon("PDF basado en imagen", "Image-based PDF"));
+        sub(ui, p, cmds, ic::FILE_IMAGE, tr("PDF basado en imagen", "Image-based PDF"), Cmd::Tool(ToolCmd::ImagePdf));
     });
     if menu_item(ui, p, ic::PRINTER, tr("Imprimir…", "Print…"), "Ctrl+P", has_doc) {
         cmds.push(Cmd::Print);
@@ -357,14 +362,49 @@ impl App {
 
     fn ribbon_items(&self) -> Vec<Item> {
         let Some(dv) = self.cur() else { return Vec::new() };
-        let shapes = || {
-            vec![
-                es(ic::RECTANGLE, "Rectángulo", "Rectangle"),
-                es(ic::CIRCLE, "Elipse", "Ellipse"),
-                es(ic::LINE_SEGMENT, "Línea", "Line"),
-                es(ic::ARROW_UP_RIGHT, "Flecha", "Arrow"),
-                es(ic::POLYGON, "Polígono", "Polygon"),
+        let draw = |t: DrawTool| Cmd::Draw(DrawCmd::Tool(t));
+        let shapes = || -> Vec<(&'static str, &'static str, Cmd)> {
+            [
+                (ic::RECTANGLE, Kind::Rect),
+                (ic::ARROW_UP_RIGHT, Kind::Arrow),
+                (ic::LINE_SEGMENT, Kind::Line),
+                (ic::CIRCLE, Kind::Oval),
+                (ic::LINE_SEGMENTS, Kind::PolyLine),
+                (ic::CLOUD, Kind::Cloud),
+                (ic::POLYGON, Kind::Polygon),
+                (ic::CHECK, Kind::Check),
+                (ic::X, Kind::Cross),
+                (ic::TRIANGLE, Kind::Triangle),
+                (ic::PLUS, Kind::Plus),
+                (ic::ARROW_ELBOW_RIGHT_UP, Kind::BentArrow),
+                (ic::CHAT, Kind::Bubble),
             ]
+            .into_iter()
+            .map(|(i, k)| (i, k.label(), draw(DrawTool::Shape(k))))
+            .collect()
+        };
+        // el botón enseña la forma que se está usando
+        let shape_on = match dv.draw_tool {
+            Some(DrawTool::Shape(k)) if !matches!(k, Kind::Ink | Kind::TextBox | Kind::Callout | Kind::Measure) => true,
+            _ => false,
+        };
+        let tool = |icon: &'static str, es: &'static str, en: &'static str, t: DrawTool| Item::Btn { icon, label: tr(es, en), cmd: Cmd::Draw(DrawCmd::Tool(t)), on: dv.draw_tool == Some(t) };
+        let doc_tool = |icon: &'static str, es: &'static str, en: &'static str, c: ToolCmd| Item::Btn { icon, label: tr(es, en), cmd: Cmd::Tool(c), on: false };
+        // el mismo sello con autor y fecha debajo
+        let dated = |s: &str| match s {
+            "APROBADO" => tr("APROBADO, con fecha", "APPROVED, dated"),
+            "REVISADO" => tr("REVISADO, con fecha", "REVIEWED, dated"),
+            "RECIBIDO" => tr("RECIBIDO, con fecha", "RECEIVED, dated"),
+            _ => tr("RECHAZADO, con fecha", "REJECTED, dated"),
+        };
+        let stamps = || -> Vec<(&'static str, &'static str, Cmd)> {
+            let mut v: Vec<(&'static str, &'static str, Cmd)> = crate::draw::STAMPS
+                .iter()
+                .enumerate()
+                .map(|(i, s)| if s.3 { (ic::CALENDAR_BLANK, dated(s.0), Cmd::Draw(DrawCmd::StampText(i))) } else { (ic::STAMP, tr(s.0, s.1), Cmd::Draw(DrawCmd::StampText(i))) })
+                .collect();
+            v.push((ic::IMAGE, tr("Desde una imagen…", "From an image…"), Cmd::Draw(DrawCmd::StampImage)));
+            v
         };
         // El botón entra directamente en el modo edición; la flecha abre las variantes.
         let edit_all = || Item::Split {
@@ -376,8 +416,6 @@ impl App {
             entries: vec![
                 e(ic::PENCIL_SIMPLE_LINE, "Todo", "All", Cmd::ToggleEditAll),
                 e(ic::TEXT_T, "Texto", "Text", Cmd::ToggleEditAll),
-                es(ic::IMAGE, "Imagen", "Image"),
-                es(ic::LINK, "Enlace", "Link"),
             ],
         };
         let add_text = || Item::Btn { icon: ic::TEXT_T, label: tr("Añadir texto", "Add Text"), cmd: Cmd::ToggleAddText, on: dv.add_text };
@@ -410,14 +448,15 @@ impl App {
                     kind: crate::engine::Markup::Highlight,
                     on: dv.mark_tool == Some(crate::engine::Markup::Highlight),
                 },
-                Item::Menu { icon: ic::RECTANGLE, label: tr("Formas", "Shapes"), on: false, entries: shapes() },
+                Item::Menu { icon: ic::SHAPES, label: tr("Formas", "Shapes"), on: shape_on, entries: shapes() },
                 Item::Sep,
                 edit_all(),
                 add_text(),
                 b(ic::SCAN, "OCR", "OCR", Cmd::Ocr),
                 b(ic::CROP, "Recortar", "Crop", Cmd::Crop),
                 b(ic::MAGNIFYING_GLASS, "Buscar", "Search", Cmd::ToggleSide(Side::Search)),
-                soon(ic::SCRIBBLE, "Dibujar", "Draw"),
+                tool(ic::SCRIBBLE, "Dibujar", "Draw", DrawTool::Shape(Kind::Ink)),
+                doc_tool(ic::ANGLE, "Enderezar", "Straighten", ToolCmd::Straighten),
                 // ocultar los comentarios para leer el documento limpio (y volver a verlos)
                 if dv.doc.show_annots {
                     Item::Btn { icon: ic::CHAT_SLASH, label: tr("Ocultar comentarios", "Hide comments"), cmd: Cmd::ToggleAnnots, on: false }
@@ -428,13 +467,13 @@ impl App {
             RibbonTab::Edit => vec![
                 edit_all(),
                 add_text(),
-                soon(ic::IMAGE, "Añadir imagen", "Add Image"),
-                soon(ic::LINK, "Enlace", "Link"),
+                b(ic::IMAGE, "Añadir imagen", "Add Image", Cmd::Draw(DrawCmd::AddImage)),
+                tool(ic::LINK, "Enlace", "Link", DrawTool::Link),
                 Item::Sep,
-                soon(ic::DROP, "Marca de agua", "Watermark"),
-                soon(ic::SELECTION_BACKGROUND, "Fondo", "Background"),
-                soon(ic::ROWS, "Encabezado y pie", "Header & Footer"),
-                soon(ic::HASH, "Numeración Bates", "Bates Number"),
+                doc_tool(ic::DROP, "Marca de agua", "Watermark", ToolCmd::Decor(DecorKind::Watermark)),
+                doc_tool(ic::SELECTION_BACKGROUND, "Fondo", "Background", ToolCmd::Decor(DecorKind::Background)),
+                doc_tool(ic::ROWS, "Encabezado y pie", "Header & Footer", ToolCmd::Decor(DecorKind::Header)),
+                doc_tool(ic::HASH, "Numeración Bates", "Bates Number", ToolCmd::Numbers(true)),
                 Item::Sep,
                 b(ic::CROP, "Recortar", "Crop", Cmd::Crop),
             ],
@@ -444,16 +483,16 @@ impl App {
                 mark(ic::TEXT_STRIKETHROUGH, "Tachar", "Strikethrough", crate::engine::Markup::Strikeout),
                 mark(ic::WAVE_SINE, "Ondulado", "Squiggly", crate::engine::Markup::Squiggly),
                 Item::Sep,
-                soon(ic::PENCIL_SIMPLE, "Lápiz", "Pencil"),
-                soon(ic::ERASER, "Borrador", "Eraser"),
-                Item::Menu { icon: ic::RECTANGLE, label: tr("Formas", "Shapes"), on: false, entries: shapes() },
+                tool(ic::PENCIL_SIMPLE, "Lápiz", "Pencil", DrawTool::Shape(Kind::Ink)),
+                tool(ic::ERASER, "Borrador", "Eraser", DrawTool::Eraser),
+                Item::Menu { icon: ic::SHAPES, label: tr("Formas", "Shapes"), on: shape_on, entries: shapes() },
                 Item::Sep,
-                soon(ic::TEXTBOX, "Cuadro de texto", "Text Box"),
-                soon(ic::CHAT_TEARDROP_TEXT, "Llamada", "Callout"),
+                tool(ic::TEXTBOX, "Cuadro de texto", "Text Box", DrawTool::Shape(Kind::TextBox)),
+                tool(ic::CHAT_TEARDROP_TEXT, "Llamada", "Callout", DrawTool::Shape(Kind::Callout)),
                 Item::Btn { icon: ic::NOTE, label: tr("Nota", "Note"), cmd: Cmd::ToggleNoteTool, on: dv.note_tool },
-                soon(ic::STAMP, "Sello", "Stamp"),
-                soon(ic::SIGNATURE, "Firma", "Signature"),
-                soon(ic::RULER, "Medir", "Measure"),
+                Item::Menu { icon: ic::STAMP, label: tr("Sello", "Stamp"), on: false, entries: stamps() },
+                doc_tool(ic::SIGNATURE, "Firma", "Signature", ToolCmd::Sign),
+                tool(ic::RULER, "Medir", "Measure", DrawTool::Shape(Kind::Measure)),
                 b(ic::CHAT_TEXT, "Comentarios", "Comments", Cmd::ToggleSide(Side::Comments)),
             ],
             RibbonTab::Convert => vec![
@@ -489,9 +528,9 @@ impl App {
                 Item::Btn { icon: ic::ARROWS_OUT_LINE_HORIZONTAL, label: tr("Ajustar al ancho", "Fit Width"), cmd: Cmd::SetFit(Fit::Width), on: dv.fit == Fit::Width },
                 Item::Btn { icon: ic::ARROWS_OUT_LINE_VERTICAL, label: tr("Ajustar a la página", "Fit Page"), cmd: Cmd::SetFit(Fit::Page), on: dv.fit == Fit::Page },
                 Item::Sep,
-                soon(ic::FILE, "Una página", "Single Page"),
-                Item::Btn { icon: ic::ROWS, label: tr("Continuo", "Continuous"), cmd: Cmd::Soon("Modos de página", "Page modes"), on: true },
-                soon(ic::COLUMNS, "Dos páginas", "Two Pages"),
+                Item::Btn { icon: ic::FILE, label: tr("Una página", "Single Page"), cmd: Cmd::SetPageMode(PageMode::Single), on: dv.page_mode == PageMode::Single },
+                Item::Btn { icon: ic::ROWS, label: tr("Continuo", "Continuous"), cmd: Cmd::SetPageMode(PageMode::Flow), on: dv.page_mode == PageMode::Flow },
+                Item::Btn { icon: ic::COLUMNS, label: tr("Dos páginas", "Two Pages"), cmd: Cmd::SetPageMode(PageMode::Double), on: dv.page_mode == PageMode::Double },
                 Item::Sep,
                 Item::Btn { icon: ic::SQUARES_FOUR, label: tr("Miniaturas", "Thumbnails"), cmd: Cmd::ToggleSide(Side::Thumbs), on: dv.side == Some(Side::Thumbs) },
                 b(ic::ARROWS_OUT, "Pantalla completa", "Full Screen", Cmd::ToggleFullscreen),
@@ -501,7 +540,7 @@ impl App {
                 b(ic::TRASH, "Eliminar", "Delete", Cmd::DeletePages),
                 b(ic::EXPORT, "Extraer", "Extract", Cmd::ExtractPages),
                 b(ic::SWAP, "Reemplazar", "Replace", Cmd::ReplacePages),
-                soon(ic::SPLIT_HORIZONTAL, "Dividir", "Split"),
+                doc_tool(ic::SPLIT_HORIZONTAL, "Dividir", "Split", ToolCmd::Split),
                 Item::Sep,
                 b(ic::ARROW_COUNTER_CLOCKWISE, "Girar a la izquierda", "Rotate Left", Cmd::RotatePages(-1)),
                 b(ic::ARROW_CLOCKWISE, "Girar a la derecha", "Rotate Right", Cmd::RotatePages(1)),
@@ -510,18 +549,19 @@ impl App {
                 b(ic::CLIPBOARD, "Pegar", "Paste", Cmd::PastePages),
                 Item::Sep,
                 b(ic::CROP, "Recortar", "Crop", Cmd::Crop),
-                soon(ic::RESIZE, "Tamaño de página", "Page Size"),
-                soon(ic::LIST_NUMBERS, "Etiquetas", "Page Labels"),
+                doc_tool(ic::RESIZE, "Tamaño de página", "Page Size", ToolCmd::PageSize),
+                doc_tool(ic::LIST_NUMBERS, "Etiquetas", "Page Labels", ToolCmd::Labels),
             ],
             RibbonTab::Tools => vec![
                 b(ic::SCAN, "OCR", "OCR", Cmd::Ocr),
-                soon(ic::ARROWS_IN, "Comprimir", "Compress"),
+                doc_tool(ic::ANGLE, "Enderezar", "Straighten", ToolCmd::Straighten),
+                doc_tool(ic::ARROWS_IN, "Comprimir", "Compress", ToolCmd::Compress),
                 b(ic::STACK, "Combinar", "Combine", Cmd::Combine),
                 soon(ic::GIT_DIFF, "Comparar", "Compare"),
                 Item::Sep,
-                soon(ic::STACK_SIMPLE, "Aplanar", "Flatten"),
+                doc_tool(ic::STACK_SIMPLE, "Aplanar", "Flatten", ToolCmd::Flatten),
                 soon(ic::CAMERA, "Capturar", "Capture"),
-                soon(ic::RULER, "Medir", "Measure"),
+                tool(ic::RULER, "Medir", "Measure", DrawTool::Shape(Kind::Measure)),
                 Item::Sep,
                 soon(ic::FILES, "Por lotes", "Batch"),
                 b(ic::PRINTER, "Imprimir", "Print", Cmd::Print),
@@ -529,14 +569,14 @@ impl App {
             RibbonTab::Form => vec![
                 soon(ic::MAGIC_WAND, "Reconocer formulario", "Recognize Form"),
                 Item::Sep,
-                soon(ic::TEXTBOX, "Campo de texto", "Text Field"),
-                soon(ic::CHECK_SQUARE, "Casilla", "Check Box"),
-                soon(ic::RADIO_BUTTON, "Opción", "Radio Button"),
-                soon(ic::CARET_CIRCLE_DOWN, "Desplegable", "Dropdown"),
-                soon(ic::LIST_BULLETS, "Lista", "List Box"),
+                tool(ic::TEXTBOX, "Campo de texto", "Text Field", DrawTool::Field(FieldKind::Text)),
+                tool(ic::CHECK_SQUARE, "Casilla", "Check Box", DrawTool::Field(FieldKind::Check)),
+                tool(ic::RADIO_BUTTON, "Opción", "Radio Button", DrawTool::Field(FieldKind::Radio)),
+                tool(ic::CARET_CIRCLE_DOWN, "Desplegable", "Dropdown", DrawTool::Field(FieldKind::Combo)),
+                tool(ic::LIST_BULLETS, "Lista", "List Box", DrawTool::Field(FieldKind::List)),
                 soon(ic::CURSOR_CLICK, "Botón", "Button"),
-                soon(ic::SIGNATURE, "Firma", "Signature Field"),
-                soon(ic::CALENDAR_BLANK, "Fecha", "Date"),
+                tool(ic::SIGNATURE, "Firma", "Signature Field", DrawTool::Field(FieldKind::Sign)),
+                tool(ic::CALENDAR_BLANK, "Fecha", "Date", DrawTool::Field(FieldKind::Date)),
                 Item::Sep,
                 Item::Menu {
                     icon: ic::DOTS_THREE_CIRCLE,
@@ -545,20 +585,23 @@ impl App {
                     entries: vec![
                         es(ic::DOWNLOAD_SIMPLE, "Importar datos", "Import data"),
                         es(ic::UPLOAD_SIMPLE, "Exportar datos", "Export data"),
-                        es(ic::ERASER, "Borrar formulario", "Clear form"),
+                        e(ic::ERASER, "Vaciar el formulario", "Clear form", Cmd::Tool(ToolCmd::FormClear)),
                     ],
                 },
             ],
             RibbonTab::Protect => vec![
-                soon(ic::LOCK_KEY, "Contraseña", "Set Password"),
-                soon(ic::MARKER_CIRCLE, "Marcar para censurar", "Mark for Redaction"),
-                soon(ic::EYE_SLASH, "Aplicar censura", "Apply Redaction"),
+                doc_tool(ic::LOCK_KEY, "Contraseña", "Set Password", ToolCmd::Protect),
+                doc_tool(ic::LOCK_OPEN, "Quitar contraseña", "Remove Password", ToolCmd::Unlock),
                 Item::Sep,
-                soon(ic::SIGNATURE, "Firmar documento", "Sign Document"),
+                tool(ic::MARKER_CIRCLE, "Marcar para censurar", "Mark for Redaction", DrawTool::Redact),
+                doc_tool(ic::EYE_SLASH, "Aplicar censura", "Apply Redaction", ToolCmd::Redact),
+                b(ic::X_CIRCLE, "Quitar las zonas", "Clear Areas", Cmd::Draw(DrawCmd::RedactClear)),
+                Item::Sep,
+                doc_tool(ic::SIGNATURE, "Firmar documento", "Sign Document", ToolCmd::Sign),
                 soon(ic::CERTIFICATE, "Firma digital", "Digital Signature"),
                 soon(ic::SEAL_CHECK, "Validar firmas", "Validate Signatures"),
                 Item::Sep,
-                soon(ic::SHIELD_CHECK, "Quitar datos ocultos", "Remove Hidden Data"),
+                doc_tool(ic::SHIELD_CHECK, "Quitar datos ocultos", "Remove Hidden Data", ToolCmd::Clean),
             ],
         }
     }
@@ -597,6 +640,7 @@ impl App {
                     let label = tr("Archivo", "File");
                     let wd = w::text_width(ui, label, theme::semi(14.0)) + 22.0;
                     let (rect, resp) = ui.allocate_exact_size(vec2(wd, 30.0), Sense::click());
+                    w::seen(label, rect);
                     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
                     if resp.hovered() || open {
                         ui.painter().rect_filled(rect, 7.0, p.hover);

@@ -189,7 +189,7 @@ pub fn layer(
     let mark_at = |pos: Pos2| hits.iter().rev().find(|h| h.note.kind == Kind::Mark && h.rect.contains(pos));
 
     // las marcas con comentario llevan un icono pequeño al principio
-    for h in hits.iter().filter(|h| h.note.kind == Kind::Mark && (!h.note.text.is_empty() || !h.note.replies.is_empty())) {
+    for h in hits.iter().filter(|h| h.note.kind != Kind::Note && (!h.note.text.is_empty() || !h.note.replies.is_empty())) {
         let c = h.note.color;
         badge(&painter, h.rect.left_top() + vec2(-4.0, -8.0), Color32::from_rgb(c[0], c[1], c[2]));
     }
@@ -460,9 +460,9 @@ pub fn layer(
                 if !edit {
                     btn(ui, ic::PENCIL_SIMPLE_LINE, tr("Editar la imagen (mover, cambiar el tamaño, eliminar)", "Edit image (move, resize, delete)"), Cmd::ImageEdit);
                 }
-                btn(ui, ic::CROP, tr("Recortar la imagen", "Crop image"), Cmd::Soon("Recortar imagen", "Crop image"));
-                btn(ui, ic::SWAP, tr("Reemplazar la imagen", "Replace image"), Cmd::Soon("Reemplazar imagen", "Replace image"));
-                btn(ui, ic::SCAN, tr("Reconocer el texto de la imagen (OCR)", "Recognise the image text (OCR)"), Cmd::Soon("OCR de la imagen", "Image OCR"));
+                btn(ui, ic::CROP, tr("Recortar la imagen", "Crop image"), Cmd::Tool(crate::toolsui::ToolCmd::CropImage));
+                btn(ui, ic::SWAP, tr("Reemplazar la imagen", "Replace image"), Cmd::Tool(crate::toolsui::ToolCmd::ReplaceImage));
+                btn(ui, ic::SCAN, tr("Reconocer el texto de la imagen (OCR)", "Recognise the image text (OCR)"), Cmd::Tool(crate::toolsui::ToolCmd::OcrArea));
                 if edit {
                     btn(ui, ic::TRASH, tr("Eliminar la imagen (Supr)", "Delete image (Del)"), Cmd::ImageDelete);
                 }

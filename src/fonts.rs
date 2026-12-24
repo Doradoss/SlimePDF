@@ -91,6 +91,19 @@ pub fn load(family: &str, bold: bool, italic: bool) -> Result<Rc<EmbedFont>, Str
     Ok(font)
 }
 
+/// Archivo de una fuente instalada, solo si existe con ese grosor e inclinación exactos.
+pub fn file(family: &str, bold: bool, italic: bool) -> Option<(Vec<u8>, u32)> {
+    // la lista se lee en segundo plano: al empezar puede faltar un momento
+    for _ in 0..100 {
+        if FACES.get().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let f = FACES.get()?.iter().find(|f| f.family.eq_ignore_ascii_case(family) && f.bold == bold && f.italic == italic)?;
+    Some((std::fs::read(&f.path).ok()?, f.index))
+}
+
 fn build(data: &[u8], index: u32, family: &str, bold: bool, italic: bool) -> Option<EmbedFont> {
     let face = ttf_parser::Face::parse(data, index).ok()?;
     let raw = ttf_parser::RawFace::parse(data, index).ok()?;

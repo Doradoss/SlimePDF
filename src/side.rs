@@ -52,14 +52,14 @@ fn page_menu(ui: &mut egui::Ui, p: &Palette, cmds: &mut Vec<Cmd>, has_clip: bool
     item(ui, ic::ARROW_CLOCKWISE, tr("Girar a la derecha", "Rotate right"), "", true, Cmd::RotatePages(1));
     menu_sep(ui, p);
     item(ui, ic::SCAN, tr("OCR de páginas", "OCR pages"), "", true, Cmd::Ocr);
-    item(ui, ic::RESIZE, tr("Tamaño de página", "Page size"), "", true, Cmd::Soon("Tamaño de página", "Page size"));
+    item(ui, ic::RESIZE, tr("Tamaño de página", "Page size"), "", true, Cmd::Tool(crate::toolsui::ToolCmd::PageSize));
     item(ui, ic::BOUNDING_BOX, tr("Cajas de página", "Page boxes"), "", true, Cmd::Soon("Cajas de página", "Page boxes"));
-    item(ui, ic::LIST_NUMBERS, tr("Etiquetas de página", "Page labels"), "", true, Cmd::Soon("Etiquetas de página", "Page labels"));
-    item(ui, ic::PRINTER, tr("Imprimir páginas", "Print pages"), "", true, Cmd::Soon("Imprimir páginas", "Print pages"));
+    item(ui, ic::LIST_NUMBERS, tr("Etiquetas de página", "Page labels"), "", true, Cmd::Tool(crate::toolsui::ToolCmd::Labels));
+    item(ui, ic::PRINTER, tr("Imprimir páginas", "Print pages"), "", true, Cmd::Print);
     item(ui, ic::FILE_IMAGE, tr("Extraer página como imagen…", "Extract page as image…"), "", true, Cmd::ExtractImage);
 }
 
-fn placeholder(ui: &mut egui::Ui, p: &Palette, icon: &str, title: &str) {
+fn placeholder(ui: &mut egui::Ui, p: &Palette, icon: &str, title: &str, sub: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 190.0), Sense::hover());
     let painter = ui.painter();
     let c = pos2(rect.center().x, rect.min.y + 70.0);
@@ -69,7 +69,7 @@ fn placeholder(ui: &mut egui::Ui, p: &Palette, icon: &str, title: &str) {
     painter.text(
         pos2(c.x, c.y + 72.0),
         Align2::CENTER_CENTER,
-        tr("Disponible en una próxima versión", "Coming in a future version"),
+        sub,
         theme::reg(12.0),
         p.muted,
     );
@@ -217,7 +217,10 @@ fn thumbs_ui(ui: &mut egui::Ui, p: &Palette, dv: &mut DocView, cmds: &mut Vec<Cm
                 }
                 // número de página
                 let lc = pos2(c.center().x, c.max.y - label_h / 2.0 + 1.0);
-                let text = format!("{}", k + 1);
+                let text = match dv.doc.labels.get(k).and_then(|l| l.as_deref()) {
+                    Some(l) => format!("{l} ({})", k + 1),
+                    None => format!("{}", k + 1),
+                };
                 if k == dv.current {
                     let wd = w::text_width(ui, &text, theme::semi(12.0)) + 16.0;
                     ui.painter().rect_filled(Rect::from_center_size(lc, vec2(wd.max(24.0), 18.0)), 9.0, p.accent_fill);
@@ -324,7 +327,7 @@ fn comments_ui(ui: &mut egui::Ui, p: &Palette, dv: &mut DocView, cmds: &mut Vec<
         .filter(|(_, n)| n.kind == Kind::Note || !n.text.is_empty() || !n.replies.is_empty())
         .collect();
     if shown.is_empty() {
-        placeholder(ui, p, ic::CHAT_TEXT, tr("Aún no hay comentarios", "No comments yet"));
+        placeholder(ui, p, ic::CHAT_TEXT, tr("Aún no hay comentarios", "No comments yet"), "");
         ui.vertical_centered(|ui| {
             ui.label(egui::RichText::new(tr("Clic derecho en la página → «Añadir nota», o resalta un texto y comenta.", "Right-click the page → «Add Note», or highlight text and comment.")).font(theme::reg(12.0)).color(p.muted));
         });
@@ -351,7 +354,11 @@ fn comments_ui(ui: &mut egui::Ui, p: &Palette, dv: &mut DocView, cmds: &mut Vec<
                         let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                         let c = Color32::from_rgb(n.color[0], n.color[1], n.color[2]);
                         ui.painter().rect_filled(r, 3.0, c);
-                        let icon = if n.kind == Kind::Note { ic::NOTE } else { ic::HIGHLIGHTER };
+                        let icon = match n.kind {
+                            Kind::Note => ic::NOTE,
+                            Kind::Mark => ic::HIGHLIGHTER,
+                            Kind::Shape => ic::SHAPES,
+                        };
                         ui.label(egui::RichText::new(icon).font(theme::icon(14.0)).color(p.icon));
                         let who = if n.author.is_empty() { tr("Sin autor", "No author").to_string() } else { n.author.clone() };
                         ui.label(egui::RichText::new(who).font(theme::semi(12.5)));
@@ -564,12 +571,12 @@ impl App {
                 match side {
                     Side::Thumbs => thumbs_ui(ui, &p, dv, &mut cmds, has_clip),
                     Side::Search => search_ui(ui, &p, dv),
-                    Side::Bookmarks => placeholder(ui, &p, ic::BOOKMARK_SIMPLE, side_title(side)),
+                    Side::Bookmarks => crate::toolsui::bookmarks_ui(ui, &p, dv, &mut cmds),
                     Side::Comments => comments_ui(ui, &p, dv, &mut cmds),
-                    Side::Fields => placeholder(ui, &p, ic::TEXTBOX, side_title(side)),
-                    Side::Attachments => placeholder(ui, &p, ic::PAPERCLIP, side_title(side)),
-                    Side::Layers => placeholder(ui, &p, ic::STACK, side_title(side)),
-                    Side::Signatures => placeholder(ui, &p, ic::SIGNATURE, side_title(side)),
+                    Side::Fields => crate::toolsui::fields_ui(ui, &p, dv),
+                    Side::Attachments => placeholder(ui, &p, ic::PAPERCLIP, side_title(side), tr("Disponible en una próxima versión", "Coming in a future version")),
+                    Side::Layers => placeholder(ui, &p, ic::STACK, side_title(side), tr("Disponible en una próxima versión", "Coming in a future version")),
+                    Side::Signatures => placeholder(ui, &p, ic::SIGNATURE, side_title(side), tr("Disponible en una próxima versión", "Coming in a future version")),
                 }
             });
         self.cmds.extend(cmds);
@@ -658,6 +665,16 @@ impl App {
             crate::engine::Markup::Strikeout => 2,
             crate::engine::Markup::Squiggly => 3,
         };
+        // forma seleccionada, o herramienta de dibujo con la que se va a crear
+        let shape_kind = match dv.draw_tool {
+            Some(crate::draw::DrawTool::Shape(k)) => Some(k),
+            _ => None,
+        };
+        let cached = |i: usize, pg: usize| dv.shapes_cache.as_ref().filter(|(r, _)| *r == dv.doc.revision).and_then(|(_, v)| v.get(pg)?.iter().find(|x| x.index == i).cloned());
+        let sel_shape = dv.sel_shape.and_then(|(pg, i)| cached(i, pg)).filter(|_| !text_mode);
+        let shape_live = dv.shape_live.clone();
+        let sel_field = dv.sel_field.and_then(|(pg, i)| dv.fields_cache.as_ref().filter(|(r, _)| *r == dv.doc.revision).and_then(|(_, v)| v.get(pg)?.iter().find(|f| f.index == i).cloned()).map(|f| (pg, f)));
+        let base_style = self.shape_style.clone();
         // texto que hay bajo el cursor de edición (para mostrar su fuente, tamaño e interlineado)
         let line = dv.session.as_ref().and_then(|s| s.geom.lines.get(s.line));
         let has_session = line.is_some();
@@ -711,7 +728,49 @@ impl App {
                     ui.painter().rect_stroke(r.shrink(5.0), 4.0, Stroke::new(1.0, p.border), StrokeKind::Inside);
                     resp.clicked()
                 };
-                if text_mode {
+                if let Some((pg, f)) = &sel_field {
+                    crate::toolsui::field_props(ui, &p, *pg, f, &mut cmds);
+                } else if let (Some(kind), false) = (sel_shape.as_ref().map(|x| x.shape.kind).or(shape_kind), text_mode) {
+                    section(ui, tr("TIPO", "TYPE"));
+                    ui.label(egui::RichText::new(kind.label()).font(theme::reg(13.5)));
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        // la forma seleccionada manda; sin ella, el aspecto de las próximas
+                        let mut st = match (&shape_live, &sel_shape) {
+                            (Some(l), Some(_)) => l.clone(),
+                            (_, Some(x)) => x.shape.style.clone(),
+                            _ => base_style.clone(),
+                        };
+                        let external = sel_shape.as_ref().map(|x| x.shape.external).unwrap_or(false);
+                        if external {
+                            ui.add_space(8.0);
+                            ui.add(egui::Label::new(egui::RichText::new(tr("La hizo otro programa: se puede mover, cambiar de tamaño y borrar, pero no cambiar su aspecto.", "Made by another program: it can be moved, resized and deleted, but its look can't be changed.")).font(theme::reg(12.0)).color(p.muted)).wrap());
+                        } else {
+                            let (changed, now) = crate::draw::style_ui(ui, &p, kind, &mut st);
+                            // al soltar el ratón se aplica lo que se estuviera probando
+                            if changed || (shape_live.is_some() && now) {
+                                cmds.push(Cmd::Draw(crate::draw::DrawCmd::Style(st, now)));
+                            }
+                        }
+                        if let Some(x) = &sel_shape {
+                            ui.add_space(12.0);
+                            section(ui, tr("INFORMACIÓN", "INFO"));
+                            for (k, v) in [(tr("Autor", "Author"), &x.author), (tr("Modificada", "Modified"), &x.date)] {
+                                if !v.is_empty() {
+                                    ui.label(egui::RichText::new(format!("{k}: {v}")).font(theme::reg(12.5)));
+                                }
+                            }
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if ui.button(tr("Comentario", "Comment")).clicked() {
+                                    cmds.push(Cmd::Draw(crate::draw::DrawCmd::Comment));
+                                }
+                                if ui.button(tr("Eliminar", "Delete")).clicked() {
+                                    cmds.push(Cmd::Draw(crate::draw::DrawCmd::Delete));
+                                }
+                            });
+                        }
+                    });
+                } else if text_mode {
                     use crate::app::FmtAct;
                     let mut acts: Vec<FmtAct> = Vec::new();
                     let soon = tr("Disponible en una próxima versión", "Available in a future version");

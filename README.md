@@ -48,6 +48,7 @@ guardan una captura, así que casi toda la verificación se puede automatizar co
 | `SlimePDF.exe --selftest <carpeta>` | Prueba el motor sin ventana: imagen→PDF, pegar, girar, eliminar, deshacer, combinar. |
 | `SlimePDF.exe --edittest <carpeta> <pdf> [--blocks] [--extras] [--edit <clave> <buscar> <reemplazar>]…` | Prueba la edición de contenido sobre un PDF real y deja PNG del resultado. |
 | `SlimePDF.exe --screenshot <png> [--theme dark\|light] [--lang es\|en] [--do <acción>]… [archivos]` | Abre la ventana, ejecuta acciones, guarda una captura a los 90 fotogramas y sale. Escribe además `<png>.txt` con los tiempos por fotograma. |
+| `SlimePDF.exe --script <guion.txt> [archivos]` | Con la ventana **oculta**, mete los mismos sucesos que el ratón y el teclado y saca capturas por el camino. Deja `<guion>.log`. No guarda ajustes ni recientes, ni toca el portapapeles. |
 | `--volatile` | No guarda ajustes ni recientes (para medir memoria sin ensuciar los del usuario). |
 
 Las acciones de `--do` están en `App::handle_test` (`src/app.rs`): `editall`, `props`,
@@ -64,6 +65,30 @@ hay que redirigirlo a un archivo. `SLIMEPDF_DEBUG=<archivo>` anota las causas de
 (dónde hace clic `editline`), `editresize` (+ `SLIME_RESIZE`, `SLIME_RESIZE_LEFT`),
 `seldrag`, `markedit`, `markedit2`, `marknote`, `noteadd` (+ `notereply`, `noteclose`),
 `sidecomments`, `imgselect` (+ `SLIME_IMG_PAGE`, `imgedit`, `imgmove`, `imgdelete`) y `SLIME_TEST_HOLD=1` (no cerrar tras la captura).
+
+`--sizetest <pdf>` encoge y agranda cada párrafo y comprueba que no se parte ni pierde letras.
+
+**Guiones de interacción** (`src/script.rs`, la forma recomendada de probar algo nuevo). Una orden
+por línea; los puntos van en pantalla (`400,300`) o en una página (`p0:120,300`, en puntos
+con el origen arriba a la izquierda):
+
+```text
+press Comentar
+press Formas
+press Elipse
+drag p0:330,600 p0:430,660
+key Escape
+dump
+shot C:\ruta\captura.png
+save C:\ruta\resultado.pdf
+```
+
+`press RÓTULO` pulsa el botón, la pestaña o la entrada de menú **de verdad**, por su sitio en
+pantalla (los componentes de `widgets.rs` lo apuntan en `SEEN`); si no está, lo dice el registro.
+`cmd ORDEN` y `tool FORMA` lanzan la orden interna **sin pasar por la interfaz**: van bien para
+preparar una prueba, pero no demuestran que el botón esté conectado. `dump` escribe el aviso, la
+herramienta activa y las formas, campos y enlaces del documento. No pulses botones que abran
+diálogos de archivos de Windows: con la ventana oculta nadie puede cerrarlos.
 
 ## Arquitectura
 
@@ -101,12 +126,20 @@ winit (ventana sin marco) ── egui (interfaz) ── rasterizador por CPU ─
 | `ocr.rs` | OCR con el motor de Windows (`Windows.Media.Ocr`): reconocimiento en otro hilo, diálogo, avance y paso del resultado a coordenadas del PDF. |
 | `notes.rs` | Notas adhesivas y comentarios de marcas con lopdf: listar (con sus respuestas `/IRT`), crear con icono propio (`/AP`), escribir, responder, cambiar color, mover y borrar. El índice de una nota es su posición en `/Annots` (el mismo que usa PDFium). |
 | `objects.rs` | Capa del visor para notas e imágenes (`layer`): globo al pasar el ratón, seleccionar, doble clic para abrir la nota, arrastrar notas, ventana de la nota con respuestas y colores, barra vertical de la imagen seleccionada y, en «Editar todo», mover/escalar/eliminar imágenes. |
+| `shapes.rs` | Formas, dibujos a mano, cuadros de texto, llamadas, sellos y medidas como anotaciones PDF estándar con su propio dibujo (`/AP`). Leer (`list`), escribir (`put`), geometría, y poner imágenes o firmas (`stamp`). |
+| `scan.rs` | Páginas escaneadas: enderezar (giro y perspectiva), reconocer la fuente de cada palabra del OCR y borrar de la imagen las letras que pasan a texto. |
+| `draw.rs` | Herramientas de dibujo en el visor: dibujar, seleccionar, tiradores, giro, goma, colocar sellos e imágenes, y los controles de aspecto del panel de Propiedades (`style_ui`). |
+| `pagedecor.rs` | Marca de agua, fondo, encabezado y pie: flujos de contenido aparte, marcados con `/SlimeDecor` para poder quitarlos. |
+| `doctools.rs` | Enlaces, marcadores, etiquetas y tamaño de página, aplanar, comprimir, quitar datos ocultos, censurar y cifrar/descifrar. |
+| `forms.rs` | Campos de formulario: crear, rellenar, propiedades, y su capa en el visor. |
+| `toolsui.rs` | Diálogos de esas herramientas (`Tool`), sus órdenes (`ToolCmd`) y los paneles de marcadores y campos. |
+| `script.rs` | Guiones de prueba (`--script`). |
 | `print.rs` | Imprimir (solo Windows, GDI): lista de impresoras, `DEVMODE` y diálogo de propiedades del controlador, composición de las hojas, vista previa y envío del trabajo en otro hilo. |
 | `fonts.rs` | Fuentes instaladas en el sistema: lista (en segundo plano, con `fontdb`) y versión reducida de cada una para incrustarla en el PDF. |
 | `viewer.rs` | Área central: páginas, zoom, desplazamiento propio, selección de texto y de zona, menús contextuales, barra flotante, cursor de edición. |
 | `chrome.rs` | Barra de título con pestañas y botones de ventana, cinta de herramientas por pestaña (`ribbon_items`), menú Archivo, barra de estado. |
 | `side.rs` | Barra de iconos izquierda, miniaturas (con arrastre y menú de páginas), búsqueda y panel de Propiedades contextual. |
-| `home.rs` | Pantalla de inicio: abrir/crear y cinco grupos de herramientas (`groups()`) a la izquierda; a la derecha los recientes (pestañas Recientes, Destacados y Carpetas) o las tarjetas del grupo elegido. Muchas herramientas aún avisan «próxima versión». |
+| `home.rs` | Pantalla de inicio: abrir/crear y cinco grupos de herramientas (`groups()`) a la izquierda; a la derecha los recientes (pestañas Recientes, Destacados y Carpetas) o las tarjetas del grupo elegido. Algunas herramientas aún avisan «próxima versión». |
 | `dialogs.rs` | Marco de los diálogos modales, confirmaciones, contraseña, acerca de y avisos (toast). |
 | `panels.rs` | Contenido de Preferencias, Propiedades del documento y Recortar página. |
 | `widgets.rs` | Componentes dibujados a mano (botones, pestañas, tarjetas, elementos de menú, `image_fast`). |
@@ -130,7 +163,7 @@ los logos y las fuentes de iconos; `pdfium/` la DLL y su licencia.
 - **Abrir** PDF (también con contraseña) e imágenes (se convierten a PDF), arrastrar archivos,
   varios documentos en pestañas, recientes/destacados/carpetas recientes.
 - **Crear**: desde imágenes, en blanco, combinando archivos.
-- **Ver**: vista continua, zoom de 10 % a 6400 %, ajustar a ancho/página, mano, pantalla
+- **Ver**: vista continua, una página o dos páginas, zoom de 10 % a 6400 %, ajustar a ancho/página, mano, pantalla
   completa, búsqueda con resaltado.
 - **Páginas**: copiar/cortar/pegar entre documentos, eliminar, girar, insertar, reemplazar,
   extraer, reordenar arrastrando, exportar como imagen o texto.
@@ -187,9 +220,19 @@ los logos y las fuentes de iconos; `pdfium/` la DLL y su licencia.
     `printend` (lleva los ajustes al final para la captura).
 - **OCR**: reconoce páginas escaneadas con los idiomas de OCR instalados en Windows y escribe
   el resultado con `Editor::add_ocr` en uno de tres modos: capa de texto invisible (buscar,
-  seleccionar y copiar), texto editable (tapa cada línea con su color de papel y escribe
-  encima en Helvetica) o solo texto. Prueba sin ventana: `--ocrtest <carpeta> <pdf>`;
-  con ventana: `--do ocr --do ocrgo`.
+  seleccionar y copiar), texto editable (`Editor::add_styled`) o solo texto. Para el editable,
+  `scan::style` dibuja cada palabra con unas 25 familias instaladas y se queda con la que más se
+  parece; saca también negrita, cursiva, tamaño, color, línea base y subrayado, y corrige
+  confusiones como «1» por «/» en las fechas. `scan::clean` borra esas letras de la imagen
+  rellenando con el papel. Lo que no se parece a ninguna fuente (firmas, sellos, logotipos) se
+  queda como imagen, con su texto invisible. Prueba sin ventana:
+  `--ocrtest <carpeta> <pdf o imagen>` (con `SLIME_OCR_DEBUG=1`, las puntuaciones; `=2`, por
+  palabra); con ventana: `--do ocr --do ocrgo`.
+- **Enderezar** (`scan.rs`): mide la inclinación por la nitidez de las líneas de texto y, en una
+  foto, también la perspectiva (inclinación por franjas y márgenes). Un escaneo se corrige en sus
+  píxeles; una página con texto de verdad se gira sin convertirla en imagen.
+- **Cambiar el tamaño de un párrafo**: antes se rodea su texto con la marca de contenido
+  `/SlimeBlock <</N n>>`, para que siga siendo un solo cuadro aunque mezcle tamaños.
 - **Notas**: clic derecho → «Añadir nota» (o la herramienta Nota de Comentar) pone una nota con
   icono; al pasar el ratón se ve autor y texto; doble clic abre su ventana para escribir,
   responder, cambiar el color o eliminarla; se mueve arrastrando el icono. Doble clic en una
@@ -208,9 +251,33 @@ los logos y las fuentes de iconos; `pdfium/` la DLL y su licencia.
 - **Recortar página** (caja de recorte) con márgenes, intervalo de páginas y vista previa.
 - **Propiedades** del documento, **Preferencias** (tema, idioma, zoom y herramienta por defecto).
 
-**Pendiente** (los botones existen y muestran «próxima versión», orden `Cmd::Soon`): OCR de una zona,
-exportar a Word/Excel/PowerPoint, comentarios tipo nota, formas, formularios,
-proteger, comprimir, marcadores, editar imágenes y enlaces.
+- **Formas** (`shapes.rs`, `draw.rs`): rectángulo, flecha, línea, elipse, líneas conectadas, nube,
+  polígono, marca de verificación, aspa, triángulo, cruz, flecha doblada y bocadillo; lápiz y
+  goma; cuadro de texto, llamada, sellos (con o sin fecha, o desde una imagen), firma dibujada y
+  medida. Se mueven, escalan, giran, copian, comentan y cambian de color, relleno, opacidad,
+  grosor, trazo y puntas. La geometría se guarda en coordenadas de la página **tal como se ve**
+  (`/SlimeKind`, `/SlimePts`, `/SlimeRot`) y se convierte con `PageInfo::to_pdf`/`to_disp`. Las que
+  hicieron otros programas se leen de sus claves estándar.
+- **Formularios**: crear campos (texto, casilla, opción, desplegable, lista, fecha y firma) con la
+  pestaña Formulario abierta; con cualquier otra pestaña, se rellenan.
+- **Páginas y documento**: marca de agua, fondo, encabezado/pie y numeración Bates; enlaces;
+  marcadores; dividir; tamaño de página; etiquetas; comprimir; aplanar; quitar datos ocultos.
+- **Proteger**: contraseña con AES-256 (`Doc::protect`, **se aplica al guardar**) y censura.
+- **Imágenes nuevas**: añadir, reemplazar y recortar; OCR de una zona o de una imagen.
+
+**Límites que conviene saber**
+
+- La **censura** convierte en imagen (200 ppp) la página afectada y deja como texto invisible solo
+  lo que queda fuera de las zonas: lo tapado desaparece de verdad, pero esa página deja de ser
+  vectorial.
+- Cuadros de texto y campos solo escriben caracteres latinos (WinAnsi, Helvetica).
+- La firma es un dibujo; no es una firma digital con certificado.
+- Los sellos y firmas no se copian con Ctrl+C.
+
+**Pendiente** (los botones existen y muestran «próxima versión», orden `Cmd::Soon`): PDF/A, Epub y
+RTF, por lotes, comparar, capturar, escanear, reparar, crear desde el portapapeles, cajas de
+página, reconocer formulario, botón de formulario, importar/exportar sus datos, firma digital y
+su validación, y los paneles de adjuntos, capas y firmas.
 
 ## Cómo funciona la edición de contenido (`pdfedit.rs`)
 
