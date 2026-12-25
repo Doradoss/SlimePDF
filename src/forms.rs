@@ -651,6 +651,7 @@ impl DocView {
         v
     }
 
+    #[allow(dead_code)]
     pub fn selected_field(&mut self) -> Option<(usize, Field)> {
         let (p, i) = self.sel_field?;
         self.fields().get(p)?.iter().find(|f| f.index == i).cloned().map(|f| (p, f))
@@ -706,7 +707,7 @@ pub fn layer(ctx: &egui::Context, ui: &egui::Ui, dv: &mut DocView, shown: &[(usi
                 let font = theme::reg((size * scale * 0.96).clamp(6.0, 120.0));
                 let frame = egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.5, blue)).inner_margin(egui::Margin::symmetric(3, 0));
                 let e = if fe.field.multiline { egui::TextEdit::multiline(&mut fe.text) } else { egui::TextEdit::singleline(&mut fe.text) };
-                let e = ui.add(e.font(font).min_size(r.size()).desired_width(r.width() - 6.0).vertical_align(if fe.field.multiline { egui::Align::Min } else { egui::Align::Center }).frame(frame));
+                let e = ui.add(e.font(font).min_size(r.size()).desired_width(r.width() - 6.0).align(if fe.field.multiline { egui::Align2::LEFT_TOP } else { egui::Align2::LEFT_CENTER }).frame(frame));
                 if std::mem::take(&mut fe.focus) {
                     e.request_focus();
                     // la fecha propuesta queda seleccionada: al teclear se sustituye

@@ -44,9 +44,24 @@ pub struct Note {
     pub replies: Vec<Reply>,
 }
 
-/// Quien escribe: el usuario de Windows.
-pub fn author() -> String {
+/// Nombre elegido en Preferencias → Comentarios (vacío: el usuario de Windows).
+static AUTHOR: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+pub fn set_author(name: &str) {
+    if let Ok(mut a) = AUTHOR.write() {
+        *a = name.trim().to_string();
+    }
+}
+
+/// El usuario de Windows (lo que se pone si no se eligió otro nombre).
+pub fn system_author() -> String {
     std::env::var("USERNAME").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "SlimePDF".into())
+}
+
+/// Quien escribe: el nombre elegido en Preferencias o, si no hay, el usuario de Windows.
+/// Se guarda en cada comentario, marca y forma del PDF.
+pub fn author() -> String {
+    AUTHOR.read().ok().map(|a| a.clone()).filter(|a| !a.is_empty()).unwrap_or_else(system_author)
 }
 
 pub fn pdf_date() -> String {
@@ -337,4 +352,18 @@ pub fn delete(ed: &mut Editor, page: usize, index: usize) -> Res<()> {
         .map(|(_, o)| o)
         .collect();
     set_annots(doc, pid, keep)
+}
+
+#[cfg(test)]
+mod author_tests {
+    use super::{author, set_author, system_author};
+
+    #[test]
+    fn autor_elegido_o_de_windows() {
+        set_author("Doradoss");
+        assert_eq!(author(), "Doradoss");
+        // vacío (o solo espacios): vuelve el usuario de Windows
+        set_author("   ");
+        assert_eq!(author(), system_author());
+    }
 }

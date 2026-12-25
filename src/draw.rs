@@ -335,8 +335,13 @@ pub fn layer(ctx: &egui::Context, ui: &egui::Ui, p: &Palette, dv: &mut DocView, 
                 ui.visuals_mut().text_cursor.stroke = Stroke::new(1.5, ink);
                 let pad = (shapes::TEXT_PAD * scale) as i8;
                 let bg = st.fill.map(|c| col(c, 1.0)).unwrap_or(Color32::from_rgba_unmultiplied(255, 255, 255, 235));
+                // ¿tenía el foco antes de esta tecla? (con Esc, egui lo suelta al procesarla)
+                let edit_id = ui.make_persistent_id("text_box_edit");
+                let had_focus = ui.memory(|m| m.has_focus(edit_id));
+                let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 let e = ui.add(
                     egui::TextEdit::multiline(&mut be.shape.text)
+                        .id(edit_id)
                         .font(theme::reg((st.text_size * scale * 0.96).clamp(6.0, 160.0)))
                         .desired_width(r.width() - 2.0 * pad as f32)
                         .min_size(r.size())
@@ -346,7 +351,8 @@ pub fn layer(ctx: &egui::Context, ui: &egui::Ui, p: &Palette, dv: &mut DocView, 
                 if std::mem::take(&mut be.focus) {
                     e.request_focus();
                 }
-                if e.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                // Esc termina el cuadro
+                if esc && (had_focus || e.has_focus()) {
                     done = true;
                 }
             });
@@ -1056,6 +1062,7 @@ impl App {
                     DrawTool::Place => return,
                 };
                 self.say(ctx, text);
+                self.tool_hint = Some(text.to_string());
             }
             DrawCmd::Add(page, s) => {
                 // el dibujo se hizo con el estilo del panel

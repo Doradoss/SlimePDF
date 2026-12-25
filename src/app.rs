@@ -240,6 +240,7 @@ pub struct CropState {
     pub parity: u8,
     pub tex: Option<TextureHandle>,
     /// Borde que se está arrastrando en la vista previa.
+    #[allow(dead_code)]
     pub drag: Option<u8>,
 }
 
@@ -502,7 +503,14 @@ pub enum Drag {
     /// Mover, girar o cambiar de tamaño una forma.
     Shape { page: usize, index: usize, grab: crate::shapes::Grab, from: crate::shapes::P, to: crate::shapes::P },
     /// Mover (tirador 8) o cambiar de tamaño un campo de formulario.
-    Field { page: usize, index: usize, handle: u8, from: (f32, f32), to: (f32, f32) },
+    Field {
+        page: usize,
+        index: usize,
+        handle: u8,
+        from: (f32, f32),
+        #[allow(dead_code)]
+        to: (f32, f32),
+    },
     /// Selección de texto dentro de la sesión de edición.
     EditSel,
     /// Mover un párrafo en el modo edición: de dónde se agarró y dónde va (puntos de página).
@@ -527,9 +535,11 @@ pub enum Drag {
 pub struct EditBox {
     pub page: usize,
     /// Línea que se edita, o `None` si es texto nuevo.
+    #[allow(dead_code)]
     pub line: Option<usize>,
     /// Caja en la página (puntos, origen arriba-izquierda).
     pub rect: [f32; 4],
+    #[allow(dead_code)]
     pub old: String,
     pub text: String,
     pub size: f32,
@@ -586,6 +596,7 @@ pub struct DocView {
     pub zoom_from: Option<f32>,
     /// (página, fracción x, fracción y) del punto que está en el centro de la vista.
     pub center_probe: (usize, f32, f32),
+    #[allow(dead_code)]
     pub dbg_scroll: Vec2,
     pub chars: HashMap<usize, std::rc::Rc<Vec<crate::engine::CharBox>>>,
     pub sel_text: Option<TextSel>,
@@ -902,6 +913,8 @@ pub struct App {
     pub update_rx: Option<(std::sync::mpsc::Receiver<crate::update::Check>, bool)>,
     /// Conversión de formato en marcha.
     pub convert_rx: Option<std::sync::mpsc::Receiver<crate::convert::Done>>,
+    /// Aviso de ayuda de la herramienta de dibujo elegida: se quita al soltar la herramienta.
+    pub tool_hint: Option<String>,
     pub settings: Settings,
     pub pal: Palette,
     applied_dark: Option<bool>,
@@ -1001,6 +1014,7 @@ impl App {
     ) -> Self {
         theme::install_fonts(ctx);
         i18n::set(settings.lang);
+        crate::notes::set_author(&settings.author);
         let script = test.script.as_deref().and_then(|p| match crate::script::Script::load(p) {
             Ok(s) => Some(s),
             Err(e) => {
@@ -1018,6 +1032,7 @@ impl App {
             conv_active: false,
             update_rx: None,
             convert_rx: None,
+            tool_hint: None,
             settings,
             pal: theme::palette(true),
             applied_dark: None,
@@ -2536,6 +2551,9 @@ impl App {
             return;
         }
         let typing = ctx.text_edit_focused();
+        // cuadro de texto o llamada abierto: Esc lo termina (egui ya le quitó el foco al llegar
+        // la tecla, así que aquí no cuenta como «escribiendo»)
+        let boxing = self.cur().map(|d| d.box_edit.is_some()).unwrap_or(false);
         let has_mark = self.cur().map(|d| d.sel_mark.is_some()).unwrap_or(false);
         let sel_note = self.cur().and_then(|d| d.sel_note);
         // en «Editar todo» la imagen seleccionada se puede borrar con Supr; fuera, solo copiar
@@ -2618,7 +2636,7 @@ impl App {
                         cmds.push(Cmd::ToggleEditAll);
                     }
                     if i.consume_key(Modifiers::NONE, Key::Escape) {
-                        cmds.push(Cmd::Deselect);
+                        cmds.push(if boxing { Cmd::Draw(crate::draw::DrawCmd::BoxDone) } else { Cmd::Deselect });
                     }
                     for e in &i.events {
                         match e {
@@ -3479,6 +3497,16 @@ impl App {
         self.poll_tools(&ctx);
         self.poll_update(&ctx);
         self.poll_convert(&ctx);
+        // la ayuda de una herramienta de dibujo no se queda en pantalla cuando ya se soltó
+        if let Some(h) = &self.tool_hint {
+            let armed = self.cur().map(|d| d.draw_tool.is_some()).unwrap_or(false);
+            if !armed {
+                if self.toast.as_ref().is_some_and(|t| &t.text == h) {
+                    self.toast = None;
+                }
+                self.tool_hint = None;
+            }
+        }
         self.dialogs(&ctx);
         self.toast_ui(&ctx);
 

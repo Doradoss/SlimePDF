@@ -30,8 +30,8 @@ cargo build --release
 
 ### Publicar una versión nueva
 
-1. Subir el número en `Cargo.toml` (`version = "1.2.0"`) y compilar.
-2. Crear en GitHub una *release* con la etiqueta `v1.2.0` y adjuntar un `.zip` con
+1. Subir el número en `Cargo.toml` (`version = "1.2.1"`) y compilar.
+2. Crear en GitHub una *release* con la etiqueta `v1.2.1` y adjuntar un `.zip` con
    `SlimePDF.exe`, `pdfium.dll` y la carpeta `licencias/`.
 3. Los programas instalados la detectan al arrancar (`src/update.rs` consulta
    `api.github.com/repos/Doradoss/SlimePDF/releases/latest`) y ofrecen descargarla, dejarlo

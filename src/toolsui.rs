@@ -130,7 +130,8 @@ pub enum Tool {
     Clean(Clean),
     Protect { p: Protect, again: String, open: bool, limits: bool },
     Unlock { pw: String, wrong: bool },
-    Redact,
+    /// `meta`: quitar también los metadatos (autor, programa…).
+    Redact { meta: bool },
     Link { page: usize, index: Option<usize>, rects: Vec<[f32; 4]>, url: bool, addr: String, to: usize },
     Sign { strokes: Vec<Vec<P>>, color: [u8; 3], width: f32, field: Option<(usize, [f32; 4])> },
     CropImage { sel: crate::objects::ImgSel, img: image::RgbaImage, tex: Option<egui::TextureHandle>, m: [f32; 4] },
@@ -207,7 +208,7 @@ impl Tool {
             Tool::Clean(_) => tr("Quitar datos ocultos", "Remove hidden data"),
             Tool::Protect { .. } => tr("Proteger con contraseña", "Protect with a password"),
             Tool::Unlock { .. } => tr("Quitar la contraseña", "Remove password"),
-            Tool::Redact => tr("Aplicar la censura", "Apply redaction"),
+            Tool::Redact { .. } => tr("Aplicar la censura", "Apply redaction"),
             Tool::Link { index: Some(_), .. } => tr("Cambiar el enlace", "Edit link"),
             Tool::Link { .. } => tr("Nuevo enlace", "New link"),
             Tool::Sign { .. } => tr("Tu firma", "Your signature"),
@@ -332,7 +333,7 @@ impl App {
                     self.run(ctx, Cmd::Draw(crate::draw::DrawCmd::Tool(crate::draw::DrawTool::Redact)));
                     return;
                 }
-                self.open_tool(Tool::Redact);
+                self.open_tool(Tool::Redact { meta: true });
             }
             ToolCmd::Sign => self.open_tool(Tool::Sign { strokes: Vec::new(), color: [25, 45, 120], width: 2.2, field: None }),
             ToolCmd::ImagePdf => {
@@ -752,7 +753,7 @@ impl App {
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !pw.is_empty();
                 buttons(ui, &p, tr("Quitar", "Remove"), !pw.is_empty()).or(enter.then_some(true))
             }
-            Tool::Redact => {
+            Tool::Redact { meta } => {
                 ui.set_width(440.0);
                 let (z, n) = self.cur().map(|d| { let mut v: Vec<usize> = d.redact.iter().map(|r| r.0).collect(); v.dedup(); v.sort(); v.dedup(); (d.redact.len(), v.len()) }).unwrap_or((0, 0));
                 ui.label(format!("{} {} {}", plural(z, tr("zona", "area"), tr("zonas", "areas")), tr("en", "on"), plural(n, tr("página", "page"), tr("páginas", "pages"))));
@@ -760,6 +761,9 @@ impl App {
                     "Lo que hay debajo se borra del archivo de verdad. Para que no quede rastro, esas páginas se convierten en imagen (200 ppp); el resto de su texto se puede seguir buscando y copiando, pero ya no editar.",
                     "What is underneath is really removed from the file. To leave no trace, those pages become images (200 dpi); the rest of their text can still be searched and copied, but no longer edited.",
                 ));
+                // el autor y el programa que hizo el PDF quedan en los metadatos aunque se censure
+                // el texto de las páginas
+                ui.checkbox(meta, tr("Quitar también los metadatos (autor, programa, fechas)", "Also remove metadata (author, program, dates)"));
                 hint(ui, &p, tr("Guarda una copia del original si la necesitas.", "Keep a copy of the original if you need it."));
                 buttons(ui, &p, tr("Censurar", "Redact"), z > 0)
             }
@@ -1153,7 +1157,7 @@ impl App {
                     return Some(Tool::Unlock { pw, wrong: true });
                 }
             }
-            Tool::Redact => {
+            Tool::Redact { meta } => {
                 let Some(dv) = self.cur_mut() else { return None };
                 let zones = std::mem::take(&mut dv.redact);
                 let mut by: Vec<(usize, Vec<[f32; 4]>)> = Vec::new();
@@ -1172,7 +1176,15 @@ impl App {
                     self.fail(ctx, tr("No se pudo dibujar alguna página: no se cambió nada", "Some page could not be rendered: nothing was changed"));
                     return None;
                 }
-                let done = self.try_edit(ctx, |ed, std, infos| doctools::rasterize(ed, list, infos, std)).is_some();
+                let done = self
+                    .try_edit(ctx, |ed, std, infos| {
+                        let r = doctools::rasterize(ed, list, infos, std)?;
+                        if meta {
+                            doctools::clean(ed, doctools::Clean { meta: true, files: false, scripts: false, comments: false, marks: false })?;
+                        }
+                        Ok(r)
+                    })
+                    .is_some();
                 if let Some(dv) = self.cur_mut() {
                     dv.draw_tool = None;
                     if !done {

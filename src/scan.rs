@@ -1052,6 +1052,26 @@ pub fn style(img: &RgbaImage, lines: &[Line], k: f32, all: bool, fixed: &mut Vec
         let base = median(&mut bases);
         let mut runs: Vec<Run> = Vec::new();
         let mut rules: Vec<(f32, f32, f32, f32)> = Vec::new();
+        // Estilo de la línea: el de la mayoría de sus letras. Leída palabra a palabra, la
+        // negrita y la cursiva bailan; solo se respeta un estilo distinto en el rótulo del
+        // principio de la línea («Problem 1.», «Answer:», «Step 2 —»), que es donde suele ser
+        // de verdad. Una palabra suelta distinta en medio de la línea toma el de la línea.
+        let line_v = {
+            let mut votes = [0usize; 4];
+            for (i, _, v) in &fits {
+                votes[(*v).min(3)] += seen[*i].text.chars().count();
+            }
+            (0..4).max_by_key(|k| votes[*k]).unwrap_or(0)
+        };
+        let lead = fits.iter().take_while(|(_, _, v)| *v == fits.first().map(|x| x.2).unwrap_or(line_v)).count();
+        // el rótulo tiene pocas palabras y acaba como acaban los rótulos: «1.», «Answer:», «—»
+        let label = |n: usize| {
+            let t = seen[fits[n - 1].0].text.trim();
+            let next = fits.get(n).map(|x| seen[x.0].text.trim().to_string()).unwrap_or_default();
+            t.ends_with([':', '.', ')', '—', '–']) || t.chars().all(|c| c.is_ascii_digit()) || next.starts_with(['—', '–'])
+        };
+        let lead = if fits.first().map(|x| x.2) == Some(line_v) || lead == fits.len() || lead > 4 || !label(lead) { 0 } else { lead };
+        let fits: Vec<(usize, Fit, usize)> = fits.into_iter().enumerate().map(|(n, (i, f, v))| (i, f, if n < lead { v } else { line_v })).collect();
         for (i, f, v) in &fits {
             let s = &seen[*i];
             if !all && f.score < 0.25 && s.text.chars().count() > 2 {
@@ -1059,8 +1079,16 @@ pub fn style(img: &RgbaImage, lines: &[Line], k: f32, all: bool, fixed: &mut Vec
             }
             out[li].1[s.word] = true;
             let (bold, italic) = (v % 2 == 1, *v >= 2);
-            if runs.last().map(|r| r.bold != bold || r.italic != italic).unwrap_or(true) {
-                runs.push(Run { family: faces[fam].0.to_string(), bold, italic, words: Vec::new() });
+            // Georgia, Constantia, Candara y Corbel dibujan las cifras «antiguas» (unas bajan,
+            // otras suben), que casi nunca son las del original: los números van con una letra
+            // parecida de cifras normales
+            let family = match (faces[fam].0, s.text.chars().any(|c| c.is_ascii_digit()) && s.text.chars().all(|c| !c.is_alphabetic())) {
+                ("Georgia" | "Constantia", true) => "Cambria",
+                ("Candara" | "Corbel", true) => "Calibri",
+                (f, _) => f,
+            };
+            if runs.last().map(|r| r.bold != bold || r.italic != italic || r.family != family).unwrap_or(true) {
+                runs.push(Run { family: family.to_string(), bold, italic, words: Vec::new() });
             }
             runs.last_mut().unwrap().words.push((s.text.clone(), f.x / k));
             if let Some((y, t)) = s.rule {

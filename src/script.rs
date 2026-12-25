@@ -239,6 +239,7 @@ fn command(app: &mut App, w: &[String]) -> Option<()> {
                 return Some(());
             }
             "theme" => Cmd::ToggleTheme,
+            "prefs" => Cmd::Prefs,
             "watermark" => Cmd::Tool(ToolCmd::Decor(K::Watermark)),
             "background" => Cmd::Tool(ToolCmd::Decor(K::Background)),
             "header" => Cmd::Tool(ToolCmd::Decor(K::Header)),

@@ -108,11 +108,18 @@ pub enum Block {
     /// Tabla: filas de celdas (cada celda, sus trozos de texto).
     Table { rows: Vec<Vec<Vec<Run>>> },
     /// Imagen en PNG con su tamaño en puntos.
-    Image { png: Vec<u8>, w: f32, h: f32 },
+    Image {
+        png: Vec<u8>,
+        w: f32,
+        #[allow(dead_code)]
+        h: f32,
+    },
 }
 
 pub struct Page {
+    #[allow(dead_code)]
     pub w: f32,
+    #[allow(dead_code)]
     pub h: f32,
     pub blocks: Vec<Block>,
 }

@@ -2019,7 +2019,20 @@ impl Editor {
         // al cambiar solo el formato, un hueco puede pasar a contar (o no) como espacio
         let same = |t: &str| if restyle { t.chars().filter(|c| !c.is_whitespace()).collect() } else { norm(t) };
         let want = same(&new_clean);
-        if !check.lines.iter().any(|l| same(&l.text) == want) {
+        // con solo el formato cambiado, la línea puede juntarse con el texto que tiene al lado
+        // en la misma altura (al agrandar un trozo de una ecuación, una celda…): basta con que
+        // esté entera y en orden dentro de la línea que la contiene
+        // (en una ecuación de varios pisos sus letras pueden quedar intercaladas con las del piso
+        // de al lado: cuenta que estén todas y en su orden)
+        let in_order = |t: &str| {
+            let mut it = t.chars();
+            want.chars().all(|w| it.any(|c| c == w))
+        };
+        let found = |l: &Line| {
+            let t = same(&l.text);
+            t == want || (restyle && !want.is_empty() && in_order(&t))
+        };
+        if !check.lines.iter().any(found) {
             return Err("verify".into());
         }
         self.write(page, ops)?;

@@ -128,7 +128,7 @@ deja el campo como estaba. Una fecha vacía propone la de hoy.
 |---|---|
 | Contraseña ✅ | Cifrado AES de 256 bits, con contraseña para abrir y límites opcionales (imprimir, copiar, editar). **Se aplica al guardar.** Si se olvida, no hay forma de recuperarla. |
 | Quitar contraseña ✅ | Hace falta saberla. |
-| Marcar para censurar + Aplicar censura ✅ | Marca zonas y las borra de verdad. La página afectada pasa a ser una imagen con texto buscable en lo que no se tapó. «Quitar las zonas» borra las marcas sin aplicar. |
+| Marcar para censurar + Aplicar censura ✅ | Marca zonas y las borra de verdad. La página afectada pasa a ser una imagen con texto buscable en lo que no se tapó; la opción «Quitar también los metadatos» (marcada) borra además el autor, el programa y las fechas. «Quitar las zonas» borra las marcas sin aplicar. |
 | Firmar documento ✅ | Firma dibujada o desde una imagen (no lleva certificado). |
 | Quitar datos ocultos ✅ | Metadatos, adjuntos, código y, si se quiere, comentarios y marcadores. |
 | Firma digital, Validar firmas | 🔜 |
@@ -236,6 +236,7 @@ Márgenes, intervalo de páginas y vista previa; con una zona seleccionada empie
 - La ventana se abre maximizada si se cerró así.
 - Última impresora usada.
 - Tema, idioma, zoom y herramienta por defecto (Preferencias).
+- Nombre del autor que se guarda en comentarios, marcas y formas (Preferencias → Comentarios; vacío: el usuario de Windows).
 
 ## 13. Atajos de teclado
 

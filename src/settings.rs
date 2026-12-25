@@ -52,6 +52,10 @@ pub struct Settings {
     /// La ventana estaba maximizada al cerrar la aplicación.
     #[serde(default)]
     pub maximized: bool,
+    /// Nombre que se guarda como autor de los comentarios, marcas y formas (vacío: el
+    /// usuario de Windows).
+    #[serde(default)]
+    pub author: String,
     /// No se guarda en disco (modo de pruebas).
     #[serde(skip)]
     pub volatile: bool,
@@ -96,6 +100,7 @@ impl Default for Settings {
             maximized: false,
             check_updates: true,
             skip_version: String::new(),
+            author: String::new(),
             volatile: false,
         }
     }

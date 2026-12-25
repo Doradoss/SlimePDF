@@ -1633,7 +1633,7 @@ fn quad_edge_dist(q: &[Pos2; 4], p: Pos2) -> f32 {
 pub fn rotate_cursor(ctx: &egui::Context, at: Option<Pos2>) {
     let Some(at) = at else { return };
     ctx.set_cursor_icon(egui::CursorIcon::None);
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("rotate_cursor")));
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("rotate_cursor")));
     // borde blanco alrededor para que se vea sobre cualquier fondo
     for d in [vec2(-1.2, 0.0), vec2(1.2, 0.0), vec2(0.0, -1.2), vec2(0.0, 1.2), vec2(-0.9, -0.9), vec2(0.9, 0.9), vec2(-0.9, 0.9), vec2(0.9, -0.9)] {
         painter.text(at + d, egui::Align2::CENTER_CENTER, ic::ARROW_CLOCKWISE, theme::icon(21.0), Color32::WHITE);

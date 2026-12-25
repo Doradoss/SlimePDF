@@ -14,6 +14,8 @@ fn side_tabs(ui: &mut egui::Ui, p: &Palette, tab: &mut usize, labels: &[&str]) {
     ui.spacing_mut().item_spacing.y = 2.0;
     for (i, label) in labels.iter().enumerate() {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+        // para los guiones de prueba (`press RÓTULO`)
+        w::seen(label, rect);
         let sel = *tab == i;
         if sel {
             ui.painter().rect_filled(rect, 8.0, p.accent_soft);
@@ -324,7 +326,25 @@ impl App {
                             }
                         });
                     }
-                    3 => coming(ui, &p, ic::CHAT_TEXT, tr("Preferencias de comentarios", "Comment preferences")),
+                    3 => {
+                        heading(
+                            ui,
+                            &p,
+                            tr("Autor", "Author"),
+                            tr(
+                                "Nombre que queda guardado en cada comentario, marca y forma que añades al PDF. Quien reciba el archivo lo verá.",
+                                "Name saved in every comment, mark and shape you add to the PDF. Whoever receives the file will see it.",
+                            ),
+                        );
+                        let hint = format!("{} ({})", tr("Tu usuario de Windows", "Your Windows user name"), crate::notes::system_author());
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.settings.author).hint_text(hint).desired_width(320.0));
+                        if r.changed() {
+                            crate::notes::set_author(&self.settings.author);
+                        }
+                        if r.lost_focus() {
+                            self.settings.save();
+                        }
+                    }
                     4 => coming(ui, &p, ic::SCAN, tr("Preferencias de OCR", "OCR preferences")),
                     5 => coming(ui, &p, ic::RULER, tr("Unidades y cuadrícula", "Units & grid")),
                     _ => coming(ui, &p, ic::SIGNATURE, tr("Preferencias de firma", "Signature preferences")),
